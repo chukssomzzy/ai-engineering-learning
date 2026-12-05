@@ -1,0 +1,49 @@
+{
+  "course_version": "v0.2.0",
+  "modules": [
+    {
+      "slug": "workspace",
+      "title": "Your workspace",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "git-commits",
+      "title": "Commits and history",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "python-functions",
+      "title": "Your first Python functions",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "git-undo",
+      "title": "Undo anything: reflog and cherry-pick",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      }
+    }
+  ]
+}
