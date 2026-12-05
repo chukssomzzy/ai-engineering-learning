@@ -4,9 +4,13 @@
     {
       "slug": "workspace",
       "title": "Your workspace",
-      "status": "not started",
+      "status": "quiz to finish",
       "passed": false,
-      "quiz": null,
+      "quiz": {
+        "passed": false,
+        "correct": 0,
+        "total": 6
+      },
       "tests": {
         "passed": 0,
         "total": 0
