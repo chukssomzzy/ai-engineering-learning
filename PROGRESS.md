@@ -4,7 +4,7 @@
 
 | # | Module | Status | Quiz | Project |
 |---|---|---|---|---|
-| 1 | Your workspace | ✅ passed | 6/6 | 4/7 |
+| 1 | Your workspace | ✅ passed ⭐ | 6/6 | 7/7 |
 | 2 | Commits and history | ⬜ not started | – | – |
 | 3 | Your first Python functions | ⬜ not started | – | – |
 | 4 | Undo anything: reflog and cherry-pick | ⬜ not started | – | – |
