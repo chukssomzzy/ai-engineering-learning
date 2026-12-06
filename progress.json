@@ -43,9 +43,13 @@
     {
       "slug": "git-commits",
       "title": "Commits and history",
-      "status": "not started",
+      "status": "quiz to finish",
       "passed": false,
-      "quiz": null,
+      "quiz": {
+        "passed": false,
+        "correct": 0,
+        "total": 6
+      },
       "tests": {
         "passed": 0,
         "total": 0

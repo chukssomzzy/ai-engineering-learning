@@ -1,11 +1,11 @@
 # Course progress
 
-**1 / 12 modules complete.** Next up: **Commits and history** (`uv run course start git-commits`)
+**1 / 12 modules complete.** Next up: **Commits and history** (`uv run course check git-commits`)
 
 | # | Module | Status | Quiz | Project |
 |---|---|---|---|---|
 | 1 | Your workspace | ✅ passed ⭐ | 6/6 | 7/7 |
-| 2 | Commits and history | ⬜ not started | – | – |
+| 2 | Commits and history | 📝 quiz to finish | 0/6 | – |
 | 3 | Branches | ⬜ not started | – | – |
 | 4 | Pull requests on GitHub | ⬜ not started | – | – |
 | 5 | Merge conflicts | ⬜ not started | – | – |
