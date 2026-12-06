@@ -1,6 +1,6 @@
 # Course progress
 
-**1 / 12 modules complete.** Next up: **Commits and history** (`uv run course check git-commits`)
+**1 / 16 modules complete.** Next up: **Commits and history** (`uv run course check git-commits`)
 
 | # | Module | Status | Quiz | Project |
 |---|---|---|---|---|
@@ -16,7 +16,11 @@
 | 10 | Undo anything: reflog and cherry-pick | ⬜ not started | – | – |
 | 11 | Dictionaries and sets | ⬜ not started | – | – |
 | 12 | Text processing | ⬜ not started | – | – |
+| 13 | Files and paths | ⬜ not started | – | – |
+| 14 | Errors and exceptions | ⬜ not started | – | – |
+| 15 | Testing with pytest | ⬜ not started | – | – |
+| 16 | Rewriting history: rebase | ⬜ not started | – | – |
 
 ⭐ = an optional extension task completed.
 
-_Graded against course version `v0.4.0`._
+_Graded against course version `v0.5.0`._

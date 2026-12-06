@@ -1,5 +1,5 @@
 {
-  "course_version": "v0.4.0",
+  "course_version": "v0.5.0",
   "modules": [
     {
       "slug": "workspace",
@@ -207,6 +207,70 @@
     {
       "slug": "python-text",
       "title": "Text processing",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "python-files",
+      "title": "Files and paths",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "python-errors",
+      "title": "Errors and exceptions",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "python-testing",
+      "title": "Testing with pytest",
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "git-rebase",
+      "title": "Rewriting history: rebase",
       "status": "not started",
       "passed": false,
       "quiz": null,
