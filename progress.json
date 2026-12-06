@@ -4,21 +4,40 @@
     {
       "slug": "workspace",
       "title": "Your workspace",
-      "status": "quiz to finish",
-      "passed": false,
+      "status": "passed",
+      "passed": true,
       "quiz": {
-        "passed": false,
-        "correct": 0,
+        "passed": true,
+        "correct": 6,
         "total": 6
       },
       "tests": {
-        "passed": 0,
-        "total": 0
+        "passed": 4,
+        "total": 7
       },
-      "tasks": [],
+      "tasks": [
+        {
+          "number": 1,
+          "title": "Link the course to your repo",
+          "optional": false,
+          "passed": true
+        },
+        {
+          "number": 2,
+          "title": "Introduce yourself",
+          "optional": false,
+          "passed": true
+        },
+        {
+          "number": 3,
+          "title": "Add your goals in a second commit",
+          "optional": true,
+          "passed": false
+        }
+      ],
       "optional": {
         "done": 0,
-        "total": 0
+        "total": 1
       }
     },
     {
