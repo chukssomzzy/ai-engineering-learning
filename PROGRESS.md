@@ -1,6 +1,6 @@
 # Course progress
 
-**1 / 16 modules complete.** Next up: **Commits and history** (`uv run course check git-commits`)
+**1 / 23 modules complete.** Next up: **Commits and history** (`uv run course check git-commits`)
 
 | # | Module | Status | Quiz | Project |
 |---|---|---|---|---|
@@ -20,7 +20,17 @@
 | 14 | Errors and exceptions | ⬜ not started | – | – |
 | 15 | Testing with pytest | ⬜ not started | – | – |
 | 16 | Rewriting history: rebase | ⬜ not started | – | – |
+| 17 | Modules, packages and uv | ⬜ not started | – | – |
+| 18 | Classes and dataclasses | ⬜ not started | – | – |
+| 19 | Databases and SQL *(optional)* | ⬜ not started | – | – |
+| 20 | Finding bugs with git bisect | ⬜ not started | – | – |
+| 21 | HTTP and JSON APIs | ⬜ not started | – | – |
+| 22 | Type hints and Pydantic | ⬜ not started | – | – |
+| 23 | Async Python | ⬜ not started | – | – |
+| 24 | Tags, releases and CI | ⬜ not started | – | – |
+| 25 | Containers with Docker *(optional)* | ⬜ not started | – | – |
+| 26 | Multi-service apps with Docker Compose *(optional)* | ⬜ not started | – | – |
 
-⭐ = an optional extension task completed.
+⭐ = an optional task or optional module completed. Optional modules don't count toward the total.
 
-_Graded against course version `v0.5.0`._
+_Graded against course version `v0.7.0`._
