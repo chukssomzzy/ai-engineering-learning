@@ -13,12 +13,12 @@
 #     b) In the staging area, ready for the next commit
 #     c) On GitHub
 #     d) Nowhere until you save the file again
-q1:
+q1: b
 
 # q2. Which git command shows which files are changed, staged or untracked? (type
 #     the full command)
 #     (type the exact answer)
-q2:
+q2: git status
 
 # q3. Which of these does a commit record?
 #     a) A snapshot of every tracked file, with your staged changes
@@ -26,7 +26,7 @@ q2:
 #     c) A link to its parent commit
 #     d) Every file on your computer
 #     (choose ALL that are true)
-q3:
+q3: a, b, c
 
 # q4. Which is the best commit message for a commit that adds a second journal
 #     entry?
@@ -34,7 +34,7 @@ q3:
 #     b) journal: add day 2
 #     c) Added day 2 and fixed the README and renamed some files
 #     d) asdfgh
-q4:
+q4: b
 
 # q5. You committed notes.tmp last week, and today you add `*.tmp` to .gitignore.
 #     What happens to notes.tmp?
@@ -42,9 +42,9 @@ q4:
 #     b) Git stops tracking it automatically
 #     c) Git keeps tracking it until you run `git rm --cached notes.tmp`
 #     d) The commit from last week disappears
-q5:
+q5: c
 
 # q6. Which git command shows the history, one line per commit? (type the full
 #     command, with the option)
 #     (type the exact answer)
-q6:
+q6: git log --oneline
