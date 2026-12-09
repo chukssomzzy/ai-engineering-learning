@@ -30,7 +30,9 @@ from course.config import (
 
 # Everything `course upgrade` may replace. Learner files (work/, course.toml) are never listed.
 COURSE_OWNED = [
-    "modules", "src/course", "tests", "scripts", ".claude/workflows", ".github", ".devcontainer", "docs",
+    "modules", "src/course", "tests", "scripts", ".claude/workflows", ".devcontainer", "docs",
+    # The course's own workflows, one by one: learners add workflows of their own (Tags, releases and CI).
+    ".github/workflows/check.yml", ".github/workflows/platform.yml", ".github/workflows/release-please.yml",
     "curriculum.toml", "pyproject.toml", "uv.lock", ".python-version", ".gitignore",
     "README.md", "LICENSE", "LICENSE-CONTENT.md", "CHANGELOG.md",
     "release-please-config.json", ".release-please-manifest.json",
@@ -64,7 +66,8 @@ def _grade_all(roots: Roots) -> list[grading.ModuleResult]:
 
 
 def _next(results: list[grading.ModuleResult]) -> grading.ModuleResult | None:
-    return next((r for r in results if not r.passed), None)
+    """The first unfinished module, skipping optional ones (learners may skip them)."""
+    return next((r for r in results if not r.passed and not r.module.optional), None)
 
 
 # --------------------------------------------------------------------------- init
@@ -140,7 +143,8 @@ def cmd_status(args) -> int:
         if r.module.track != track:
             track = r.module.track
             print(ui.dim(f"  {track}"))
-        print(f"  {ui.ICONS[r.status]} {i}. {r.module.title:<42} {ui.dim(r.status)}")
+        title = r.module.title + (" (optional)" if r.module.optional else "")
+        print(f"  {ui.ICONS[r.status]} {i}. {title:<42} {ui.dim(r.status)}")
     nxt = _next(results)
     if nxt is None:
         print(ui.green("\n🎓 Every module is complete."))

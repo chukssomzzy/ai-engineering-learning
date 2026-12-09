@@ -1,7 +1,7 @@
 export const meta = {
   name: 'evaluate-module',
   description: 'Evaluate one course module: a blind beginner does it from the lesson alone, four reviewers audit it, every finding is adversarially verified, and a GREEN/AMBER/RED report is written to evaluations/.',
-  whenToUse: 'Before releasing a new or changed module. args: {slug: "python-functions", stamp: "2026-12-04-1130", repo: "/abs/path/to/course"}',
+  whenToUse: 'Before releasing a new or changed module. args: {slug: "python-functions", stamp: "2026-12-04-1130", repo: "/abs/path/to/course", sandboxRoot?: "/abs/path (default /tmp/course-eval; Docker modules on a Mac need a folder under home)"}',
   phases: [
     { title: 'Learn & review', detail: 'blind beginner + 4 reviewers, in parallel' },
     { title: 'Merge', detail: 'combine duplicate findings across reviewers' },
@@ -18,7 +18,10 @@ const repo = args && args.repo
 if (!slug || !stamp || !repo) {
   throw new Error('args must be {slug, stamp, repo}, e.g. {slug: "python-functions", stamp: "2026-12-04-1130", repo: "/Users/me/learn-ai-engineering"}')
 }
-const work = `/tmp/course-eval/${slug}-${stamp}`
+// Docker on a Mac (Colima, Docker Desktop) can only mount folders under the home folder, so the
+// Docker modules pass sandboxRoot, e.g. "/Users/me/.cache/course-eval". Everything else uses /tmp.
+const sandboxRoot = (args && args.sandboxRoot) || '/tmp/course-eval'
+const work = `${sandboxRoot}/${slug}-${stamp}`
 const reportPath = `${repo}/evaluations/${slug}-${stamp}.md`
 
 // ---------------------------------------------------------------- schemas
@@ -125,6 +128,10 @@ const learnerPrompt = (box) => `You are role-playing an ABSOLUTE BEGINNER doing 
 
 Your computer: the folder ${box.learner}. It is your copy of the course. "GitHub" is a local stand-in, so \`git push\` works.
 IMPORTANT: your shell forgets \`cd\` between commands and starts in a different, forbidden folder. Start EVERY shell command with \`cd ${box.learner} &&\` (or \`cd ${box.learner}/<subfolder> &&\` when the lesson says to change folder). A command run without it is a rule violation.
+
+FIRST, before anything else, run exactly this once (it gives you a clean copy; don't open the file):
+  sh ${box.learner}/../reset.sh
+It must print "clean copy ready". If it doesn't, stop and report its output in every field.
 
 STRICT RULES
 1. Stay inside ${box.learner}. Never read, list or cd outside it. Never open src/ (the course tool's code). course.toml mentions a hidden folder: never look at it. List every file you open in files_read.
@@ -239,9 +246,10 @@ function norm(p) {
 function blindnessViolations(r, box) {
   if (!r || !box) return []
   const root = norm(box.learner)
-  // The harness saves oversized command output to its own tool-results files; reading those
+  // The harness saves oversized command output to its own tool-results files, and a background
+  // command's output (e.g. the learner's fake API server) to tasks/<id>.output; reading those
   // back is reading the learner's own output, not peeking at the course.
-  return r.files_read.map(norm).map((p) => (p.startsWith('/') ? p : `${root}/${p}`)).filter((p) => !p.includes('/tool-results/')).filter((p) =>
+  return r.files_read.map(norm).map((p) => (p.startsWith('/') ? p : `${root}/${p}`)).filter((p) => !p.includes('/tool-results/') && !/\/claude-\d+\/.*\/tasks\/[^/]+\.output$/.test(p)).filter((p) =>
     !p.startsWith(root) || p.includes('/../') ||
     p.includes('/.grader/') ||
     p.includes(`${root}/src/`) ||

@@ -58,6 +58,10 @@ def test_upgrade_replaces_course_files_only(learner, upstream):
     python_functions.solve(learner)
     commit_all(learner, "My work")
     solution = (learner / "work/python-functions/solution.py").read_text()
+    own_workflow = learner / ".github/workflows/package-ci.yml"
+    own_workflow.parent.mkdir(parents=True, exist_ok=True)
+    own_workflow.write_text("name: My package\n")
+    commit_all(learner, "My workflow")
 
     lesson = upstream / "modules/python-functions/lesson.md"
     lesson.write_text(lesson.read_text() + "\nNew section in v0.2.0.\n")
@@ -69,6 +73,7 @@ def test_upgrade_replaces_course_files_only(learner, upstream):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "New section in v0.2.0." in (learner / "modules/python-functions/lesson.md").read_text()
     assert (learner / "work/python-functions/solution.py").read_text() == solution
+    assert own_workflow.read_text() == "name: My package\n"  # a learner's own workflow survives
     settings = (learner / "course.toml").read_text()
     assert 'version = "v0.2.0"' in settings and 'repo = "ada/my-course"' in settings
     assert 'upstream = "' + str(upstream) in settings  # learner's own settings kept
@@ -96,7 +101,7 @@ def test_progress_is_published_to_its_own_branch(learner, tmp_path):
     origin = tmp_path / "origin.git"
     files = git(origin, "ls-tree", "--name-only", "progress").split()
     assert "progress.svg" in files and "PROGRESS.md" in files
-    assert "1 / 16 modules complete" in git(origin, "show", "progress:PROGRESS.md")
+    assert "1 / 23 modules complete" in git(origin, "show", "progress:PROGRESS.md")
     assert git(learner, "rev-parse", "main").strip() == main_before  # main untouched
     assert "unchanged" in course(learner, "publish-progress", str(out)).stdout
 
@@ -121,8 +126,9 @@ def test_every_module_solution_passes_and_ci_is_green(learner):
     """Each module's reference solution completes it, and CI agrees once committed."""
     from solutions import (
         git_branches, git_capstone, git_commits, git_conflicts, git_pull_requests, git_remotes, git_undo,
-        git_rebase, python_dicts, python_errors, python_files, python_lists, python_testing, python_text,
-        workspace,
+        git_bisect, git_rebase, python_classes, python_dicts, python_errors, python_files, python_lists,
+        git_releases, python_async, python_http, python_packages, python_pydantic, python_sql,
+        python_testing, python_text, workspace,
     )
 
     for slug, sol in [("workspace", workspace), ("git-commits", git_commits),
@@ -132,10 +138,55 @@ def test_every_module_solution_passes_and_ci_is_green(learner):
                       ("python-functions", python_functions), ("python-lists", python_lists),
                       ("git-undo", git_undo), ("python-dicts", python_dicts), ("python-text", python_text),
                       ("python-files", python_files), ("python-errors", python_errors),
-                      ("python-testing", python_testing), ("git-rebase", git_rebase)]:
+                      ("python-testing", python_testing), ("git-rebase", git_rebase),
+                      ("python-packages", python_packages), ("python-classes", python_classes),
+                      ("python-sql", python_sql), ("git-bisect", git_bisect),
+                      ("python-http", python_http), ("python-pydantic", python_pydantic),
+                      ("python-async", python_async), ("git-releases", git_releases)]:
+        # The Docker modules are in test_platform_docker.py: they need Docker and, on a Mac,
+        # a folder Docker can see.
         start(learner, slug)
         sol.solve(learner)
         commit_all(learner, f"{slug}: done") if git(learner, "status", "--porcelain").strip() else None
         r = course(learner, "check", slug)
         assert r.returncode == 0, f"{slug}:\n{r.stdout}"
     assert course(learner, "ci").returncode == 0
+
+
+def test_optional_module_is_labelled_and_skipped_by_next(learner):
+    """An optional module shows '(optional)' and 'Next' passes over it."""
+    cur = learner / "curriculum.toml"
+    text = cur.read_text()
+    first = text.index('slug = "workspace"')
+    cur.write_text(text[:first] + 'optional = true\n' + text[first:])
+    r = course(learner, "status")
+    assert "Your workspace (optional)" in r.stdout, r.stdout
+    assert "Next:  uv run course start git-commits" in r.stdout, r.stdout
+
+
+def test_progress_counts_only_required_modules_and_stars_optional_ones():
+    from course.progress import render_markdown, render_svg
+
+    def mod(slug, passed, optional=False):
+        return {"slug": slug, "title": slug.title(), "status": "passed" if passed else "not started",
+                "passed": passed, "optional_module": optional, "quiz": None,
+                "tests": {"passed": 0, "total": 0}, "optional": {"done": 0, "total": 0}}
+
+    report = {"course_version": "test", "modules": [
+        mod("a", True), mod("sql", True, optional=True), mod("docker", False, optional=True), mod("b", False)]}
+    md = render_markdown(report)
+    assert "**1 / 2 modules complete.**" in md  # optional modules don't count
+    assert "Next up: **B**" in md               # the skipped optional one isn't 'next'
+    assert "Sql *(optional)*" in md and "⭐" in md.split("Sql *(optional)*")[1].split("\n")[0]
+    assert "1 / 2 modules" in render_svg(report)
+
+
+def test_check_timeout_defaults_and_can_be_raised(tmp_path):
+    """Modules that build Docker images need longer than the default 120 seconds."""
+    from course.config import load_curriculum
+
+    (tmp_path / "curriculum.toml").write_text(
+        '[[module]]\nslug = "a"\ntitle = "A"\n\n[[module]]\nslug = "b"\ntitle = "B"\ncheck_timeout = 600\n'
+    )
+    a, b = load_curriculum(tmp_path)
+    assert (a.check_timeout, b.check_timeout) == (120, 600)
