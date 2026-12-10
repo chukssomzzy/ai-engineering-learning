@@ -45,21 +45,52 @@
       "slug": "git-commits",
       "title": "Commits and history",
       "optional_module": false,
-      "status": "quiz to finish",
-      "passed": false,
+      "status": "passed",
+      "passed": true,
       "quiz": {
-        "passed": false,
-        "correct": 0,
+        "passed": true,
+        "correct": 6,
         "total": 6
       },
       "tests": {
-        "passed": 0,
-        "total": 0
+        "passed": 8,
+        "total": 8
       },
-      "tasks": [],
+      "tasks": [
+        {
+          "number": 1,
+          "title": "Ignore temporary files",
+          "optional": false,
+          "passed": true
+        },
+        {
+          "number": 2,
+          "title": "Commit your first journal entry",
+          "optional": false,
+          "passed": true
+        },
+        {
+          "number": 3,
+          "title": "Three entries, one commit each",
+          "optional": false,
+          "passed": true
+        },
+        {
+          "number": 4,
+          "title": "Choose what goes in a commit",
+          "optional": false,
+          "passed": true
+        },
+        {
+          "number": 5,
+          "title": "Find the commit that added an entry",
+          "optional": true,
+          "passed": true
+        }
+      ],
       "optional": {
-        "done": 0,
-        "total": 0
+        "done": 1,
+        "total": 1
       }
     },
     {
