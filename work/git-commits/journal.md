@@ -10,3 +10,6 @@ Today I learnt about commit
 
 ## Day 3
 Practice more on git commit
+
+## Day 4
+Learnt and practice more git commit
