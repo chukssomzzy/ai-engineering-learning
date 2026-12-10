@@ -7,3 +7,6 @@ Today I learnt about the staging area. very fun.
 
 ## Day 2
 Today I learnt about commit
+
+## Day 3
+Practice more on git commit
