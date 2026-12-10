@@ -4,3 +4,6 @@ Write your entries below this line, one commit per entry.
 
 ## Day 1
 Today I learnt about the staging area. very fun.
+
+## Day 2
+Today I learnt about commit
