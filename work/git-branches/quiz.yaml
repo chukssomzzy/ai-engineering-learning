@@ -1,0 +1,50 @@
+# Quiz: Branches
+#
+# Read the lesson first:  modules/git-branches/lesson.md
+# Write each answer after the colon, then run:  uv run course check git-branches
+#
+#   one letter      ->  q1: b
+#   several letters ->  q2: a, c
+#   a command/word  ->  q3: git status
+
+
+# q1. What is a branch in Git?
+#     a) A full copy of your project folder
+#     b) A name that points at one commit, and moves forward when you commit on that branch
+#     c) A backup of your repo on GitHub
+#     d) A file that lists all your commits
+q1: b
+
+# q2. You're on main. Which command creates a new branch called `fix-typo` and
+#     switches to it? (type the full command)
+#     (type the exact answer)
+q2: git switch -c fix-typo
+
+# q3. You made `add-about` from main and committed on it. main hasn't moved since.
+#     On main, you run `git merge add-about` (no options). What happens?
+#     a) Git makes a merge commit with two parents
+#     b) Git refuses: you have to add --no-ff
+#     c) Git slides main forward to add-about's last commit (a fast-forward), with no new commit
+#     d) Git deletes the add-about branch
+q3: c
+
+# q4. Which of these are true about a merge commit?
+#     a) It has two parents
+#     b) Its first parent is the commit of the branch you were on when you ran `git merge`
+#     c) Making one deletes the branch you merged
+#     d) `--no-ff` makes Git create one even when a fast-forward was possible
+#     (choose ALL that are true)
+q4: a, b, d
+
+# q5. On main, you run `git branch -d add-links` and Git says the branch is not
+#     fully merged. What does that mean?
+#     a) Its commits aren't merged yet, so deleting it would lose them: merge it first
+#     b) The branch is broken and has to be deleted with -D
+#     c) You have to push the branch to GitHub first
+#     d) You have to switch to add-links before you can delete it
+q5: a
+
+# q6. Which command shows every branch's history as a graph, one line per commit?
+#     (type the full command, with its three options)
+#     (type the exact answer)
+q6: git log --oneline --graph --all
