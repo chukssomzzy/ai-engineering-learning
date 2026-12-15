@@ -97,17 +97,46 @@
       "slug": "git-branches",
       "title": "Branches",
       "optional_module": false,
-      "status": "not started",
+      "status": "project to finish",
       "passed": false,
-      "quiz": null,
+      "quiz": {
+        "passed": true,
+        "correct": 6,
+        "total": 6
+      },
       "tests": {
         "passed": 0,
-        "total": 0
+        "total": 7
       },
-      "tasks": [],
+      "tasks": [
+        {
+          "number": 1,
+          "title": "Start a branch",
+          "optional": false,
+          "passed": false
+        },
+        {
+          "number": 2,
+          "title": "Merge it back with a merge commit",
+          "optional": false,
+          "passed": false
+        },
+        {
+          "number": 3,
+          "title": "Two features in parallel",
+          "optional": false,
+          "passed": false
+        },
+        {
+          "number": 4,
+          "title": "Read the branch graph",
+          "optional": true,
+          "passed": false
+        }
+      ],
       "optional": {
         "done": 0,
-        "total": 0
+        "total": 1
       }
     },
     {
