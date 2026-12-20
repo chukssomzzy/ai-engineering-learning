@@ -112,17 +112,46 @@
       "slug": "git-pull-requests",
       "title": "Pull requests on GitHub",
       "optional_module": false,
-      "status": "not started",
+      "status": "project to finish",
       "passed": false,
-      "quiz": null,
+      "quiz": {
+        "passed": true,
+        "correct": 7,
+        "total": 7
+      },
       "tests": {
         "passed": 0,
-        "total": 0
+        "total": 5
       },
-      "tasks": [],
+      "tasks": [
+        {
+          "number": 1,
+          "title": "Push a branch",
+          "optional": false,
+          "passed": false
+        },
+        {
+          "number": 2,
+          "title": "Open and merge your first PR",
+          "optional": false,
+          "passed": false
+        },
+        {
+          "number": 3,
+          "title": "Update a PR before merging",
+          "optional": false,
+          "passed": false
+        },
+        {
+          "number": 4,
+          "title": "Tidy up",
+          "optional": true,
+          "passed": false
+        }
+      ],
       "optional": {
         "done": 0,
-        "total": 0
+        "total": 1
       }
     },
     {

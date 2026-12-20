@@ -7,7 +7,7 @@
 | 1 | Your workspace | ✅ passed ⭐ | 6/6 | 7/7 |
 | 2 | Commits and history | 📝 quiz to finish | 6/7 | – |
 | 3 | Branches | ✅ passed | 6/6 | 6/7 |
-| 4 | Pull requests on GitHub | ⬜ not started | – | – |
+| 4 | Pull requests on GitHub | 🔧 project to finish | 7/7 | 0/5 |
 | 5 | Merge conflicts | ⬜ not started | – | – |
 | 6 | Remotes and syncing | ⬜ not started | – | – |
 | 7 | Capstone: team workflow | ⬜ not started | – | – |
