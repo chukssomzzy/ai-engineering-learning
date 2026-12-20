@@ -1,0 +1,62 @@
+# Quiz: Pull requests on GitHub
+#
+# Read the lesson first:  modules/git-pull-requests/lesson.md
+# Write each answer after the colon, then run:  uv run course check git-pull-requests
+#
+#   one letter      ->  q1: b
+#   several letters ->  q2: a, c
+#   a command/word  ->  q3: git status
+
+
+# q1. What is a pull request?
+#     a) A command that downloads the newest commits from GitHub
+#     b) A request on GitHub to merge one branch into another, on a page where the change can be reviewed first
+#     c) A copy of someone else's repository
+#     d) Another name for a merge commit
+q1: b
+
+# q2. You made a branch called add-faq in your Codespace. Which command sends it
+#     to GitHub for the first time and links it, so a plain `git push` works next
+#     time? (type the full command)
+#     (type the exact answer)
+q2: git push -u origin add-faq
+
+# q3. A new pull request says `base: main ← compare: add-glossary`. Which branch
+#     receives the changes when it's merged?
+#     a) main
+#     b) add-glossary
+#     c) Both of them
+#     d) Neither: you choose when you merge
+q3: a
+
+# q4. Which of these can you do on a pull request's page on GitHub?
+#     a) See every line the branch changes, in the Files changed tab
+#     b) Leave a comment on one exact line
+#     c) Merge the branch into main
+#     d) Update your Codespace's main branch
+#     (choose ALL that are true)
+q4: a, b, c
+
+# q5. Your pull request is open, and a reviewer asks you to fix a typo. What do
+#     you do?
+#     a) Close the pull request and open a new one with the fix
+#     b) Fix it, commit on the same branch, and push: the pull request updates by itself
+#     c) Fix it with a commit on main
+#     d) Merge first, then fix it in a second pull request
+q5: b
+
+# q6. You just clicked Merge pull request on GitHub. What does your Codespace's
+#     main branch have?
+#     a) The merge commit: GitHub sends it to your Codespace straight away
+#     b) Not the merge commit yet: run `git switch main` and then `git pull` to bring it in
+#     c) Not the merge commit, and it can't get it: run `git merge add-faq` to make your own
+#     d) Nothing: merging on GitHub deletes your local main
+q6: b
+
+# q7. You push to main at work and Git says `remote: error: GH006: Protected
+#     branch update failed for refs/heads/main.` What do you do?
+#     a) Run `git pull`, then push again
+#     b) Run `git push --force`
+#     c) Delete the repo and clone it again
+#     d) Push your commits to a new branch and open a pull request
+q7: d
