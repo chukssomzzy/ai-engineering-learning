@@ -112,15 +112,15 @@
       "slug": "git-pull-requests",
       "title": "Pull requests on GitHub",
       "optional_module": false,
-      "status": "project to finish",
-      "passed": false,
+      "status": "passed",
+      "passed": true,
       "quiz": {
         "passed": true,
         "correct": 7,
         "total": 7
       },
       "tests": {
-        "passed": 2,
+        "passed": 4,
         "total": 5
       },
       "tasks": [
@@ -140,7 +140,7 @@
           "number": 3,
           "title": "Update a PR before merging",
           "optional": false,
-          "passed": false
+          "passed": true
         },
         {
           "number": 4,
