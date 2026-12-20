@@ -120,7 +120,7 @@
         "total": 7
       },
       "tests": {
-        "passed": 0,
+        "passed": 2,
         "total": 5
       },
       "tasks": [
@@ -128,13 +128,13 @@
           "number": 1,
           "title": "Push a branch",
           "optional": false,
-          "passed": false
+          "passed": true
         },
         {
           "number": 2,
           "title": "Open and merge your first PR",
           "optional": false,
-          "passed": false
+          "passed": true
         },
         {
           "number": 3,
