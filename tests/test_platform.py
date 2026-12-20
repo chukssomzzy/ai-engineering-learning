@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-from helpers import commit_all, course, git, set_setting, start
+from helpers import ROOT, commit_all, course, git, set_setting, start
 from solutions import python_functions
 
 
@@ -61,7 +61,9 @@ def test_upgrade_replaces_course_files_only(learner, upstream):
     own_workflow = learner / ".github/workflows/package-ci.yml"
     own_workflow.parent.mkdir(parents=True, exist_ok=True)
     own_workflow.write_text("name: My package\n")
-    commit_all(learner, "My workflow")
+    evals = learner / ".github/workflows/evals.yml"  # module 36's regression gate
+    evals.write_text("name: Evals\n")
+    commit_all(learner, "My workflows")
 
     lesson = upstream / "modules/python-functions/lesson.md"
     lesson.write_text(lesson.read_text() + "\nNew section in v0.2.0.\n")
@@ -73,7 +75,9 @@ def test_upgrade_replaces_course_files_only(learner, upstream):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "New section in v0.2.0." in (learner / "modules/python-functions/lesson.md").read_text()
     assert (learner / "work/python-functions/solution.py").read_text() == solution
-    assert own_workflow.read_text() == "name: My package\n"  # a learner's own workflow survives
+    assert own_workflow.read_text() == "name: My package\n"  # a learner's own workflows survive
+    assert evals.read_text() == "name: Evals\n"
+    assert (learner / ".github/workflows/check.yml").is_file()  # the course's own are delivered
     settings = (learner / "course.toml").read_text()
     assert 'version = "v0.2.0"' in settings and 'repo = "ada/my-course"' in settings
     assert 'upstream = "' + str(upstream) in settings  # learner's own settings kept
@@ -101,7 +105,10 @@ def test_progress_is_published_to_its_own_branch(learner, tmp_path):
     origin = tmp_path / "origin.git"
     files = git(origin, "ls-tree", "--name-only", "progress").split()
     assert "progress.svg" in files and "PROGRESS.md" in files
-    assert "1 / 23 modules complete" in git(origin, "show", "progress:PROGRESS.md")
+    from course.config import load_curriculum
+
+    required = sum(1 for m in load_curriculum(ROOT) if not m.optional)
+    assert f"1 / {required} modules complete" in git(origin, "show", "progress:PROGRESS.md")
     assert git(learner, "rev-parse", "main").strip() == main_before  # main untouched
     assert "unchanged" in course(learner, "publish-progress", str(out)).stdout
 
@@ -113,6 +120,49 @@ def test_check_warns_about_uncommitted_work(learner):
     assert r.returncode == 0 and "Not committed yet" in r.stdout and "solution.py" in r.stdout
     commit_all(learner, "Done")
     assert "Not committed yet" not in course(learner, "check", "python-functions").stdout
+
+
+def test_complete_line_asks_to_commit_and_push_only_while_something_is_left(learner):
+    start(learner, "python-functions")
+    python_functions.solve(learner)
+    ask = "Commit and push to make it official"
+    done = "Your work is committed and pushed"
+
+    r = course(learner, "check", "python-functions")  # saved, not committed
+    assert "Module complete" in r.stdout and ask in r.stdout and done not in r.stdout, r.stdout
+
+    commit_all(learner, "Done")  # committed, not pushed
+    r = course(learner, "check", "python-functions")
+    assert "Module complete" in r.stdout and ask in r.stdout and done not in r.stdout, r.stdout
+    assert "Not committed yet" not in r.stdout
+
+    git(learner, "push", "-q", "origin", "main")  # nothing left
+    r = course(learner, "check", "python-functions")
+    assert "Module complete" in r.stdout and done in r.stdout and ask not in r.stdout, r.stdout
+
+    (learner / "work/python-functions/notes.txt").write_text("one more thing\n")  # new change
+    r = course(learner, "check", "python-functions")
+    assert ask in r.stdout and done not in r.stdout, r.stdout
+
+
+def test_complete_line_asks_for_a_push_of_course_toml_too(learner):
+    start(learner, "python-functions")
+    python_functions.solve(learner)
+    commit_all(learner, "Done")
+    git(learner, "push", "-q", "origin", "main")
+    course(learner, "init", "--repo", "ada/my-course")
+    commit_all(learner, "Name my repo")  # committed, but only course.toml / README.md changed
+    r = course(learner, "check", "python-functions")
+    assert "Commit and push to make it official" in r.stdout, r.stdout
+
+
+def test_complete_line_still_asks_when_the_repo_has_no_remote(learner):
+    start(learner, "python-functions")
+    python_functions.solve(learner)
+    commit_all(learner, "Done")
+    git(learner, "remote", "remove", "origin")
+    r = course(learner, "check", "python-functions")
+    assert "Commit and push to make it official" in r.stdout, r.stdout
 
 
 def test_init_rejects_placeholders_and_accepts_urls(learner):
@@ -127,8 +177,8 @@ def test_every_module_solution_passes_and_ci_is_green(learner):
     from solutions import (
         git_branches, git_capstone, git_commits, git_conflicts, git_pull_requests, git_remotes, git_undo,
         git_bisect, git_rebase, python_classes, python_dicts, python_errors, python_files, python_lists,
-        git_releases, python_async, python_http, python_packages, python_pydantic, python_sql,
-        python_testing, python_text, workspace,
+        git_releases, python_async, python_capstone, python_http, python_packages, python_pydantic,
+        python_sql, python_testing, python_text, workspace,
     )
 
     for slug, sol in [("workspace", workspace), ("git-commits", git_commits),
@@ -142,7 +192,8 @@ def test_every_module_solution_passes_and_ci_is_green(learner):
                       ("python-packages", python_packages), ("python-classes", python_classes),
                       ("python-sql", python_sql), ("git-bisect", git_bisect),
                       ("python-http", python_http), ("python-pydantic", python_pydantic),
-                      ("python-async", python_async), ("git-releases", git_releases)]:
+                      ("python-async", python_async), ("git-releases", git_releases),
+                      ("python-capstone", python_capstone)]:
         # The Docker modules are in test_platform_docker.py: they need Docker and, on a Mac,
         # a folder Docker can see.
         start(learner, slug)
@@ -190,3 +241,84 @@ def test_check_timeout_defaults_and_can_be_raised(tmp_path):
     )
     a, b = load_curriculum(tmp_path)
     assert (a.check_timeout, b.check_timeout) == (120, 600)
+
+
+def _load_learner_file(tmp_path, monkeypatch, source):
+    """Load a learner's solution.py through course.testing and give back the failure it raises."""
+    import pytest
+
+    from course.testing import FriendlyFailure, load_solution
+
+    folder = tmp_path / "work" / "any-module"
+    folder.mkdir(parents=True)
+    (folder / "solution.py").write_text(source)
+    monkeypatch.setenv("COURSE_WORK_ROOT", str(tmp_path))
+    monkeypatch.setenv("COURSE_WORK_DIR", str(folder))
+    with pytest.raises(FriendlyFailure) as caught:
+        load_solution()
+    return caught.value
+
+
+def test_await_outside_async_def_says_to_write_async_def(tmp_path, monkeypatch):
+    """A plain `def` with `await` in it is explained in plain words, with the file and line."""
+    failure = _load_learner_file(
+        tmp_path, monkeypatch,
+        "import httpx\n\ndef fetch_one(client, url):\n    response = await client.get(url)\n    return response\n",
+    )
+    assert "work/any-module/solution.py" in failure.friendly
+    assert "line 4" in failure.friendly
+    assert ("`await` can only be used inside an `async def` function. "
+            "Did you write `def` instead of `async def`?") in failure.friendly
+    assert "missing colon" not in failure.friendly and "outside async function" not in failure.friendly
+
+
+def test_other_async_keywords_outside_async_def_get_the_same_help(tmp_path, monkeypatch):
+    cases = [("async with lock:\n        pass", "async with"),
+             ("async for x in y:\n        pass", "async for"),
+             ("return [x async for x in y]", "async for")]
+    for number, (line, keyword) in enumerate(cases):
+        failure = _load_learner_file(tmp_path / str(number), monkeypatch,
+                                     f"def f(y, lock):\n    {line}\n")
+        assert f"`{keyword}` can only be used inside an `async def` function." in failure.friendly
+        assert "line 2" in failure.friendly
+
+
+def test_await_at_the_top_of_a_file_gets_the_same_help(tmp_path, monkeypatch):
+    failure = _load_learner_file(tmp_path, monkeypatch, "import asyncio\n\nawait asyncio.sleep(1)\n")
+    assert "`await` can only be used inside an `async def` function." in failure.friendly
+    assert "line 3" in failure.friendly
+
+
+def test_other_syntax_errors_keep_the_generic_message(tmp_path, monkeypatch):
+    failure = _load_learner_file(tmp_path, monkeypatch, "def f(:\n    pass\n")
+    assert "syntax error on line 1" in failure.friendly and "missing colon" in failure.friendly
+
+
+def test_model_files_are_ignored_except_module_43s_adapter(tmp_path):
+    """The course's .gitignore (delivered to learners by `course upgrade`) keeps weights and
+    checkpoints out of their repos, but lets module 43 commit its small LoRA adapter."""
+    from course.cli import COURSE_OWNED
+
+    assert ".gitignore" in COURSE_OWNED
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / ".gitignore").write_text((ROOT / ".gitignore").read_text())
+
+    def ignored(path: str) -> bool:  # check-ignore exits 0 for an ignored path, 1 otherwise
+        return subprocess.run(["git", "check-ignore", "--no-index", "-q", path],
+                              cwd=repo).returncode == 0
+
+    for path in ("work/llm-finetune/adapter/adapter_model.safetensors",
+                 "work/llm-finetune/adapter/adapter_config.json",
+                 "work/llm-finetune/gpu_run.json", "work/llm-finetune/qlora.ipynb",
+                 "work/llm-training-basics/train.py", "work/llm-training-basics/config.json",
+                 "data/finetune-questions.jsonl"):
+        assert not ignored(path), path
+    for path in ("work/llm-training-basics/checkpoints/epoch-3.pt",
+                 "work/llm-finetune/out/checkpoint-50/adapter_model.safetensors",
+                 "work/llm-finetune/merged/model.safetensors",
+                 "work/llm-finetune/model.pt", "work/llm-open-models/smollm2-q4_K_M.gguf",
+                 "work/llm-open-models/pytorch_model.bin", "work/llm-open-models/.ollama/models/x",
+                 "work/llm-finetune/adapter/checkpoint-10/adapter_model.safetensors"):
+        assert ignored(path), path

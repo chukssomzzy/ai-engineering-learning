@@ -1,4 +1,4 @@
-"""Reference solution for python-http: a weather client built in 5 tasks.
+"""Reference solution for python-http: a weather client built in 7 tasks (Tasks 1-5 required, 6-7 optional).
 
 Written the way the lesson teaches, so tests can swap in a single mistaken part with
 `write(learner, name=code)`. HEADER is what the starter already gives (imports, constants and
@@ -26,6 +26,13 @@ class Weather:
 '''
 
 PARTS = {
+    # Task 7 asks for these at the top of the file; here they go after the starter's part.
+    "logger": '''
+
+import logging
+
+log = logging.getLogger(__name__)
+''',
     "errors": '''
 
 class WeatherError(Exception):
@@ -64,8 +71,24 @@ def get_many(base_url, cities):
             try:
                 found.append(get_weather(client, city))
             except WeatherError as err:
+                log.warning("couldn't get the weather for %s: %s", city, err)
                 failed[city] = str(err)
     return found, failed
+''',
+    "post_report": '''
+
+def report_client(base_url, key):
+    return httpx.Client(base_url=base_url, timeout=TIMEOUT, headers={"Authorization": f"Bearer {key}"})
+
+
+def post_report(client, report):
+    try:
+        response = client.post("/reports", json=report)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as err:
+        status = err.response.status_code
+        raise WeatherError(f"the weather API refused the report with status {status}: {err.response.text}") from err
+    return response.json()
 ''',
     "WeatherCache": '''
 
@@ -82,6 +105,11 @@ class WeatherCache:
         return self.saved[city]
 ''',
 }
+
+# get_many as Task 4 leaves it, before Task 7 logs the failures.
+GET_MANY_TASK4 = PARTS["get_many"].replace(
+    '''                log.warning("couldn't get the weather for %s: %s", city, err)
+''', "")
 
 # Each task's version of get_weather, as the lesson builds it up.
 GET_WEATHER_TASK1 = '''
@@ -114,7 +142,7 @@ STUBS = {
     "WeatherCache": '''
 
 class WeatherCache:
-    """Task 5 (optional): fetches each city's weather once, then remembers it."""
+    """Task 6 (optional): fetches each city's weather once, then remembers it."""
 
     def __init__(self, client):
         raise NotImplementedError
@@ -122,6 +150,24 @@ class WeatherCache:
     def get(self, city):
         """The Weather for city: remembered if it was fetched before, else from the API."""
         raise NotImplementedError
+''',
+    "post_report": '''
+
+def report_client(base_url, key):
+    """Task 5: a client for base_url that sends the key with every request.
+
+    The key goes in the header `Authorization: Bearer <key>`, set once, on the client.
+    """
+    raise NotImplementedError
+
+
+def post_report(client, report):
+    """Task 5: send report (a dictionary) to POST /reports, through client.
+
+    Give back the JSON the API sends back. If the API says no, raise WeatherError with the
+    status and the API's reason in the message.
+    """
+    raise NotImplementedError
 ''',
 }
 
@@ -151,8 +197,9 @@ def solve(learner: Path) -> None:
 
 
 def solve_required(learner: Path) -> None:
-    """Only the required tasks; the optional one is still the starter stub."""
-    write(learner, **STUBS)
+    """Only the required tasks (1-5): the optional ones are still the starter stubs (Task 6),
+    or not done yet (Task 7: get_many doesn't log)."""
+    write(learner, WeatherCache=STUBS["WeatherCache"], get_many=GET_MANY_TASK4)
 
 
 def break_it(learner: Path) -> None:

@@ -27,6 +27,12 @@ def check(learner):
     return course(learner, "check", "python-async")
 
 
+def swap(code, old, new):
+    """code with old replaced by new; fails loudly if old isn't there, so a mistake can't go stale."""
+    assert old in code, old
+    return code.replace(old, new)
+
+
 def test_task_titles_match_the_lesson():
     headings = set(re.findall(r"^### Task (\d+): (.+)$", (MODULE / "lesson.md").read_text(), re.MULTILINE))
     files = sorted((MODULE / "tests").glob("test_task*.py"))
@@ -75,6 +81,19 @@ def test_fake_api_counts_what_the_checks_need():
     assert items == [{"id": n, "name": f"item {n}"} for n in range(4)]
     assert (flaky, broken, missing) == ([503, 200], 500, 404)
     assert server.max_in_flight >= 2 and server.total == 8 and server.in_flight == 0
+
+
+def test_fake_api_limited_answers_429_once_with_retry_after():
+    """/limited/N is the rate-limit practice: 429 with Retry-After and a JSON reason, then 200."""
+    import httpx
+
+    checks = load_checks(MODULE)
+    with checks.fake_api(delay=0) as server, httpx.Client(base_url=server.url) as client:
+        first = client.get("/limited/4")
+        second = client.get("/limited/4")
+    assert first.status_code == 429 and first.headers["retry-after"] == "1"
+    assert "too many requests" in first.json()["error"]
+    assert second.status_code == 200 and second.json() == {"id": 4, "name": "item 4"}
 
 
 def test_lesson_project_examples_match_the_reference():
@@ -138,6 +157,11 @@ def test_wrong_required_task_blocks_completion(learner):
 
 MISTAKES = {
     # Task 1
+    # `def` where `async def` was meant, with an `await` inside: Python can't read the whole file.
+    "one_def_with_await": (dict(fetch_one=ONE.replace("async def fetch_one", "def fetch_one")),
+                           "solution.py: on line 12, `await` can only be used inside an `async def` function. "
+                           "Did you write `def` instead of `async def`?",
+                           "missing colon", "outside async function"),
     "one_plain_def": (dict(fetch_one='''
 
 def fetch_one(client, url):
@@ -262,7 +286,18 @@ async def fetch_one_limited(client, url, semaphore):
     "limited_own_semaphore": (dict(fetch_one_limited=LIMITED.replace("async with semaphore:", "async with asyncio.Semaphore(1):")),
                               "sent its request while the semaphore was taken"),
     "limit_fixed_number": (dict(fetch_limited=LIMIT.replace("Semaphore(limit)", "Semaphore(3)")),
+                           "Use the `limit` you were given: `asyncio.Semaphore(limit)`, not a fixed number",
                            "Make ONE semaphore with asyncio.Semaphore(limit)"),
+    # A `return` indented into the for loop ends the function after the first url.
+    "limit_return_in_loop": (dict(fetch_limited='''
+
+async def fetch_limited(client, urls, limit):
+    semaphore = asyncio.Semaphore(limit)
+    jobs = []
+    for url in urls:
+        jobs.append(fetch_one_limited(client, url, semaphore))
+        return await asyncio.gather(*jobs)
+'''), "came back with only 1 result, but there are 8 urls"),
     "limit_skips_semaphore": (dict(fetch_limited=LIMIT.replace("fetch_one_limited(client, url, semaphore)", "fetch_one(client, url)")),
                               "Calling fetch_one directly skips the semaphore"),
     "limit_semaphore_at_top": (dict(fetch_limited='''
@@ -312,6 +347,10 @@ async def fetch_safely(client, urls, limit):
                         "put error objects in the items list"),
     "safely_no_limit": (dict(fetch_safely=SAFELY.replace("fetch_one_limited(client, url, semaphore)", "fetch_one(client, url)")),
                         "requests in flight at once, but the limit is 2"),
+    "safely_return_in_loop": (dict(fetch_safely=SAFELY.replace(
+        "            items.append(result)\n    return items, failed",
+        "            items.append(result)\n        return items, failed")),
+        "came back with only 1 result, but there are 5 urls"),
     "safely_one_list": (dict(fetch_safely=SAFELY.replace("return items, failed", "return items")),
                         "should give back two lists"),
     # Task 6 (optional: the module still passes, so only the message is checked)
@@ -327,8 +366,40 @@ async def fetch_safely(client, urls, limit):
                                   "after its last try failed"),
     "retry_sleep_not_awaited": (dict(fetch_with_retry=RETRY.replace("await asyncio.sleep(delay)", "asyncio.sleep(delay)")),
                                 "Python warned: coroutine 'sleep' was never awaited"),
-    "retry_retries_404": (dict(fetch_with_retry=RETRY.replace("err.response.status_code < 500 or ", "")),
+    # Waiting far too long is as wrong as not waiting: the schedule is delay, then twice delay.
+    "retry_waits_too_long": (dict(fetch_with_retry=RETRY.replace("await asyncio.sleep(delay)", "await asyncio.sleep(delay * 4)")),
+                             "The first wait should be `delay` (0.2 seconds)"),
+    # Wrong schedules that the first, looser check let through: all are still "backing off".
+    "retry_doubles_before_sleeping": (dict(fetch_with_retry=swap(
+        RETRY, "        await asyncio.sleep(delay)\n        delay = delay * 2\n",
+        "        delay = delay * 2\n        await asyncio.sleep(delay)\n")),
+                                      "The first wait should be `delay` (0.2 seconds)"),
+    "retry_sleeps_before_the_first_request": (dict(fetch_with_retry=swap(
+        swap(RETRY, "        await asyncio.sleep(delay)\n        delay = delay * 2\n", ""),
+        "        try:\n", "        await asyncio.sleep(delay)\n        delay = delay * 2\n        try:\n")),
+                                              "before its first request"),
+    "retry_linear_waits": (dict(fetch_with_retry=swap(
+        RETRY, "        await asyncio.sleep(delay)\n        delay = delay * 2\n",
+        "        await asyncio.sleep(delay * attempt)\n")),
+                           "The wait should double each time"),
+    "retry_triples_the_wait": (dict(fetch_with_retry=swap(RETRY, "delay = delay * 2", "delay = delay * 3")),
+                               "Each wait should be twice the one before"),
+    "retry_aliased_sleep": (dict(fetch_with_retry=RETRY.replace("await asyncio.sleep(delay)", "pause(delay)"),
+                                 extra="\n\nfrom time import sleep as pause\n"),
+                            "fetch_with_retry calls time.sleep()"),
+    "retry_module_alias_sleep": (dict(fetch_with_retry=RETRY.replace("await asyncio.sleep(delay)", "t.sleep(delay)"),
+                                      extra="\n\nimport time as t\n"),
+                                 "fetch_with_retry calls time.sleep()"),
+    "retry_retries_404": (dict(fetch_with_retry=swap(RETRY, "(status != 429 and status < 500) or ", "")),
                           "for a page that doesn't exist"),
+    # The old rule, "raise for anything under 500", gives up on a 429 that would work next time.
+    "retry_gives_up_on_429": (dict(fetch_with_retry=swap(RETRY, "(status != 429 and status < 500)",
+                                                         "status < 500")),
+                              "raised straight away when the server answered 429"),
+    # Retrying every 4xx is the opposite mistake: a 404 is asked for three times.
+    "retry_retries_every_4xx": (dict(fetch_with_retry=swap(RETRY, "(status != 429 and status < 500) or ",
+                                                           "status < 400 or ")),
+                                "for a page that doesn't exist"),
 }
 
 
@@ -342,6 +413,19 @@ def test_likely_mistake_gets_its_own_message(learner, name):
     assert message in r.stdout, r.stdout
     for w in wrong:
         assert w not in r.stdout, r.stdout
+
+
+def test_task3_addresses_not_built_from_base_url_are_explained(learner):
+    """An address that goes elsewhere (like API, while the learner's own fake API runs) is named."""
+    checks = load_checks(MODULE)
+    start(learner, "python-async")
+    with checks.fake_api(delay=0) as elsewhere:   # stands in for the fake API the learner started
+        python_async.write(learner, fetch_items=ITEMS.replace(
+            'f"{base_url}/items/{item_id}"', f'"{elsewhere.url}/items/" + str(item_id)'))
+        r = check(learner)
+    assert r.returncode == 1, r.stdout
+    assert "sent no requests to the fake API this check started" in r.stdout, r.stdout
+    assert "one at a time" not in r.stdout, r.stdout
 
 
 @pytest.mark.parametrize("code", [
@@ -423,7 +507,7 @@ async def fetch_with_retry(client, url, attempts=3, delay=0.1):
         try:
             return await fetch_one(client, url)
         except httpx.HTTPStatusError as err:
-            if err.response.status_code < 500 or tries >= attempts:
+            if err.response.status_code not in (429, 500, 502, 503, 504) or tries >= attempts:
                 raise
         await asyncio.sleep(delay * 2 ** (tries - 1))
 '''),
@@ -433,3 +517,32 @@ def test_other_correct_solutions_pass(learner, code):
     python_async.write(learner, **code)
     r = check(learner)
     assert r.returncode == 0 and "✗" not in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("text, thing", [
+    ("object dict can't be used in 'await' expression", "a dict"),   # Python 3.12
+    ("'dict' object can't be awaited", "a dict"),                     # newer Pythons
+])
+def test_error_messages_are_explained_whatever_the_python_version(text, thing):
+    """The checks match on key phrases, so a newer Python's wording gets the same help."""
+    from course.testing import FriendlyFailure
+
+    checks = load_checks(MODULE)
+    with pytest.raises(FriendlyFailure) as caught:
+        checks.explain("fetch_one(client, url)", TypeError(text), "fetch_one")
+    assert f"isn't async ({thing})" in caught.value.friendly
+    assert caught.value.see == checks.CLIENT   # the section that says "no await in front of json()"
+
+
+def test_semaphore_used_with_plain_with_is_explained_on_newer_pythons():
+    from course.testing import FriendlyFailure
+
+    checks = load_checks(MODULE)
+    text = ("'asyncio.locks.Semaphore' object does not support the context manager protocol "
+            "(missed __exit__ method) but it supports the asynchronous context manager protocol. "
+            "Did you mean to use 'async with'?")
+    with pytest.raises(FriendlyFailure) as caught:
+        checks.explain("fetch_limited(client, urls, 3)", TypeError(text), "fetch_limited")
+    assert "Semaphore is used with `async with`" in caught.value.friendly
+    assert caught.value.see == checks.SEMAPHORE
+

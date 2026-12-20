@@ -1,6 +1,6 @@
 """The `course` command.
 
-Learner commands:   init, status, start, check, upgrade
+Learner commands:   init, status, start, check, upgrade, fake-llm, live, models
 CI / maintainers:   ci, publish-progress, hash
 """
 
@@ -30,7 +30,7 @@ from course.config import (
 
 # Everything `course upgrade` may replace. Learner files (work/, course.toml) are never listed.
 COURSE_OWNED = [
-    "modules", "src/course", "tests", "scripts", ".claude/workflows", ".devcontainer", "docs",
+    "modules", "src/course", "tests", "scripts", ".claude/workflows", ".devcontainer", "docs", "data",
     # The course's own workflows, one by one: learners add workflows of their own (Tags, releases and CI).
     ".github/workflows/check.yml", ".github/workflows/platform.yml", ".github/workflows/release-please.yml",
     "curriculum.toml", "pyproject.toml", "uv.lock", ".python-version", ".gitignore",
@@ -179,6 +179,8 @@ def cmd_start(args) -> int:
     module = find_module(curriculum, args.module)
     work_dir = roots.work_dir(module.slug)
 
+    if ensure_groups(roots, [module], starting=True):
+        return 1
     for req in module.requires:
         if not grading.is_started(roots, req) or not grading.grade_module(roots, find_module(curriculum, req)).passed:
             print(ui.yellow(f"⚠  Heads up: '{req}' isn't complete yet. This module builds on it."))
@@ -217,6 +219,22 @@ def uncommitted_changes(work: Path, slugs: list[str]) -> list[str]:
     return [line[3:] for line in r.stdout.splitlines() if line.strip()]
 
 
+def unpushed_commits(work: Path, slug: str) -> bool:
+    """True if commits that change what uncommitted_changes() looks at (work/<slug>, course.toml,
+    README.md) aren't on any remote branch yet, or if we can't tell (no remote, no git): the
+    safe answer is "yes, push"."""
+    paths = [f"work/{slug}", "course.toml", "README.md"]
+    r = _git("rev-list", "--count", "HEAD", "--not", "--remotes", "--", *paths, cwd=work)
+    if r.returncode != 0:
+        return True
+    return r.stdout.strip() != "0"
+
+
+def needs_commit_or_push(work: Path, slug: str) -> bool:
+    """Is there anything left to commit or push for this module? Unknown counts as yes."""
+    return bool(uncommitted_changes(work, [slug])) or unpushed_commits(work, slug)
+
+
 def warn_uncommitted(work: Path, slugs: list[str]) -> None:
     changed = uncommitted_changes(work, slugs)
     if not changed:
@@ -241,6 +259,18 @@ def cmd_check(args) -> int:
     else:
         targets = [m for m in curriculum if grading.is_started(roots, m.slug)]
 
+    # Started modules that run local models (or train) get their packages back first (once, in
+    # one `uv sync`), if a plain `uv sync` removed them; if that fails, their checks still run
+    # and fail kindly, naming the fix. On an Intel Mac they're refused and left out; every other
+    # module is graded.
+    refused = False
+    need = [m for m in targets if module_groups(m) and grading.is_started(roots, m.slug)]
+    if need and ensure_groups(roots, need):
+        from course import embeddings
+
+        if embeddings.intel_mac():
+            refused = True
+            targets = [m for m in targets if m not in need]
     results = [grading.grade_module(roots, m) for m in targets]
 
     if args.json:
@@ -250,6 +280,8 @@ def cmd_check(args) -> int:
         }
         Path(args.json).write_text(json.dumps(report, indent=2))
     else:
+        if not targets and refused:
+            return 1
         if not targets:
             first = curriculum[0]
             print("You haven't started any modules yet, so there's nothing to check.")
@@ -262,12 +294,13 @@ def cmd_check(args) -> int:
             )] if r.status != grading.NOT_STARTED and not r.passed else []
             if missing:
                 print(ui.yellow(f"\n⚠  '{r.module.slug}' builds on {', '.join(missing)}, which isn't complete yet."))
-            ui.print_result(r, verbose=args.verbose)
+            ui.print_result(r, verbose=args.verbose,
+                            needs_commit=not r.passed or needs_commit_or_push(roots.work, r.module.slug))
         warn_uncommitted(roots.work, [r.module.slug for r in results if r.status != grading.NOT_STARTED])
         print()
 
     started = [r for r in results if r.status != grading.NOT_STARTED]
-    return 0 if all(r.passed for r in started) else 1
+    return 0 if all(r.passed for r in started) and not refused else 1
 
 
 # --------------------------------------------------------------------------- ci
@@ -436,6 +469,246 @@ def cmd_upgrade(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- fake-llm
+
+
+def cmd_fake_llm(args) -> int:
+    """Serve a module's fake model (modules/<slug>/fake_llm.json) until Ctrl+C, or in the
+    background (--background, for CI), or stop a background one (--stop)."""
+    from course import fake_llm
+
+    roots = _roots(args)
+    state = roots.work / ".cache" / "course-fake-llm"
+    if args.stop:
+        return fake_llm.stop_background(state, args.port)
+    if not args.module:
+        print("Name the module whose fake model to run, e.g.  uv run course fake-llm llm-first-call",
+              file=sys.stderr)
+        return 2
+    path = roots.module_dir(args.module) / "fake_llm.json"
+    if not path.is_file():
+        have = sorted(p.parent.name for p in (roots.course / "modules").glob("*/fake_llm.json"))
+        print(f"Module '{args.module}' has no fake model. "
+              + (f"Modules that have one: {', '.join(have)}." if have else
+                 "No module has one yet."), file=sys.stderr)
+        return 1
+    module = next((m for m in load_curriculum(roots.course) if m.slug == args.module), None)
+    if module and ensure_groups(roots, [module]):
+        return 1
+    if args.background:
+        command = [sys.executable, "-m", "course", "fake-llm", args.module, "--port", str(args.port),
+                   "--course-root", str(roots.course), "--work-root", str(roots.work)]
+        return fake_llm.start_background(command, args.module, args.port, state, cwd=roots.work,
+                                         timeout=args.wait)
+    return fake_llm.serve(path, args.module, args.port)
+
+
+def cmd_live(args) -> int:
+    """Run a module's live command against the real model in .env, and record the run."""
+    from course import live
+
+    roots = _roots(args)
+    module = find_module(load_curriculum(roots.course), args.module)
+    if ensure_groups(roots, [module]):
+        return 1
+    return live.run(roots.work, module.slug, module.live, needs=module.live_needs)
+
+
+# --------------------------------------------------------------------------- on-demand groups
+
+
+def module_groups(module) -> list[str]:
+    """The on-demand dependency groups (course.embeddings.GROUPS) a module's checks need: its
+    needs_groups, plus the group each of its needs_models runs on. In GROUPS order; names the
+    course doesn't know come last, so a typo shows up in messages rather than vanishing."""
+    if not module.groups and not module.models:
+        return []
+    from course import embeddings
+
+    wanted = set(module.groups) | {embeddings.MODELS[n].group for n in module.models
+                                   if n in embeddings.MODELS}
+    return [g for g in embeddings.GROUPS if g in wanted] + sorted(wanted - set(embeddings.GROUPS))
+
+
+def groups_needed(roots: Roots, extra=()) -> list[str]:
+    """Every on-demand group the started modules need, plus those of the modules in `extra`."""
+    from course import embeddings
+
+    wanted = {g for m in load_curriculum(roots.course) if grading.is_started(roots, m.slug)
+              for g in module_groups(m)} | {g for m in extra for g in module_groups(m)}
+    return [g for g in embeddings.GROUPS if g in wanted] + sorted(wanted - set(embeddings.GROUPS))
+
+
+def ensure_groups(roots: Roots, modules, *, starting: bool = False) -> int:
+    """For modules whose checks need an on-demand dependency group (`retrieval`: PyTorch,
+    sentence-transformers and peft; `multimodal`: faster-whisper and sherpa-onnx; neither is
+    installed by default): make sure the groups are there, installing them if not. Returns 0 when
+    they are (or the modules need none), 1 when they can't be.
+
+    It installs rather than only saying what to type: a beginner whose Codespace rebuild (or a
+    plain `uv sync`) removed them would otherwise meet a missing-package error in the middle of
+    a check. One `uv sync` installs every group any started module needs, as well as these
+    modules', because `uv sync` removes the groups it isn't asked for. In CI (CI is set) it only
+    says so: the workflow installs the groups itself."""
+    from course import embeddings
+
+    modules = list(modules)
+    needed = [g for g in embeddings.GROUPS if any(g in module_groups(m) for m in modules)]
+    unknown = sorted({g for m in modules for g in module_groups(m)} - set(embeddings.GROUPS))
+    if unknown:
+        print(f"curriculum.toml names dependency group(s) the course doesn't have: "
+              f"{', '.join(unknown)}. The groups are: {', '.join(embeddings.GROUPS)}.",
+              file=sys.stderr)
+        return 1
+    if not needed:
+        return 0
+    if embeddings.intel_mac():
+        print(ui.yellow(f"⚠  {embeddings.INTEL_MAC_MESSAGE}"), file=sys.stderr)
+        return 1
+    missing = [g for g in needed if not embeddings.group_installed(g)]
+    if not missing:
+        return 0
+    groups = [g for g in groups_needed(roots, modules) if g in embeddings.GROUPS]
+    command = embeddings.install_command(groups)
+    what = " and ".join(embeddings.GROUPS[g].what for g in missing)
+    slug = modules[0].slug
+    uv = shutil.which("uv")
+    # The retrieval modules' messages, word for word, when that's all that's missing; module 41
+    # trains a model with PyTorch without downloading one.
+    retrieval_only = missing == ["retrieval"]
+    runs = ("runs an embedding model" if modules[0].models else "trains a model with PyTorch")
+    # A learner who installed the retrieval group before peft joined it (for modules 41-43) has
+    # PyTorch and sentence-transformers and lacks only peft: say that, not "a plain uv sync
+    # removed them".
+    peft_only = retrieval_only and embeddings.missing_packages("retrieval") == ["peft"]
+    if peft_only:
+        if os.environ.get("CI") or uv is None:
+            print(f"'{slug}' needs peft, which the course added to its PyTorch packages for "
+                  f"modules 41-43, and it isn't installed. In the course folder, run:\n"
+                  f"  {command}", file=sys.stderr)
+            return 1
+        print("The course's PyTorch packages now include peft (for fine-tuning, modules 41-43), "
+              f"and you don't have it yet. Adding it now: about 2 MB, once.\n$ {command}",
+              flush=True)
+        what = "PyTorch, sentence-transformers and peft"
+    elif os.environ.get("CI") or uv is None:
+        needs = (f"{runs}, which needs PyTorch and sentence-transformers" if retrieval_only
+                 else f"needs {what}")
+        print(f"'{slug}' {needs}, and they aren't installed. In the course folder, run:\n"
+              f"  {command}", file=sys.stderr)
+        return 1
+    elif starting:
+        if retrieval_only:
+            print(f"'{slug}' {runs} on your computer, so first I'm installing PyTorch "
+                  "(CPU-only) and sentence-transformers: about 300 MB to download and 1 GB on "
+                  f"disk, once. It takes a few minutes.\n$ {command}", flush=True)
+        else:
+            sizes = "; ".join(f"{embeddings.GROUPS[g].what}: {embeddings.GROUPS[g].size}"
+                              for g in missing)
+            print(f"'{slug}' runs models on your computer, so first I'm installing {what} "
+                  f"({sizes}), once. It takes a few minutes.\n$ {command}", flush=True)
+    else:
+        size = ("about 300 MB to download" if missing == ["retrieval"]
+                else "; ".join(embeddings.GROUPS[g].size for g in missing))
+        print(f"'{slug}' needs {what}, and they aren't installed (a plain `uv sync`, or rebuilding "
+              f"a Codespace, removes them). Putting them back now: {size}, once.\n$ {command}",
+              flush=True)
+    # PyTorch's wheel is 100-200 MB: uv's default 30-second read timeout is too short on a slow
+    # connection. A value the learner set wins.
+    env = {**os.environ, "UV_HTTP_TIMEOUT": os.environ.get("UV_HTTP_TIMEOUT", "300")}
+    result = subprocess.run([uv, "sync", *(a for g in groups for a in ("--group", g))],
+                            cwd=roots.work, env=env)
+    if result.returncode != 0 or not all(embeddings.group_installed(g) for g in groups):
+        print(f"That didn't work (see uv's message above). Check your internet connection, then "
+              f"run `{command}` yourself in the course folder. If uv says it timed out, set the "
+              "UV_HTTP_TIMEOUT environment variable to 300 first.", file=sys.stderr)
+        return 1
+    print(ui.green(f"✓ {what} are installed."), flush=True)
+    return 0
+
+
+def _in_model_order(wanted) -> list[str]:
+    """Model names in course.embeddings.MODELS order (names it doesn't know last, sorted)."""
+    from course import embeddings
+
+    wanted = set(wanted)
+    return [n for n in embeddings.MODELS if n in wanted] + sorted(wanted - set(embeddings.MODELS))
+
+
+def models_needed(roots: Roots) -> list[str]:
+    """The local models the started modules' checks run (needs_models in curriculum.toml), by
+    their short names in course.embeddings.MODELS. Empty when no started module needs one."""
+    return _in_model_order(n for m in load_curriculum(roots.course)
+                           if grading.is_started(roots, m.slug) for n in m.models)
+
+
+def models_cache_key(names: list[str]) -> str:
+    """CI's actions/cache key for these models: each repo and its pinned revision, so adding a
+    model or moving a revision downloads afresh. For the embedding model alone it is the key CI
+    has always used (hf-BAAI--bge-small-en-v1.5-<revision>), so learners' caches still hit."""
+    import hashlib
+
+    from course import embeddings
+
+    key = "hf-" + "_".join(f"{m.repo.replace('/', '--')}-{m.revision}"
+                           for m in map(embeddings.hub_model, names))
+    # actions/cache refuses a key longer than 512 characters: past that, a digest of the same.
+    return key if len(key) <= 512 else "hf-sha256-" + hashlib.sha256(key.encode()).hexdigest()
+
+
+def cmd_models(args) -> int:
+    """Download the course's pinned local models into the Hugging Face cache, once: the ones the
+    named modules need, or (with none named) the ones the started modules need, or the embedding
+    model when no started module needs any. --all fetches every one (the platform's own CI)."""
+    from course import embeddings
+
+    roots = _roots(args)
+    if args.all:
+        names = list(embeddings.MODELS)
+        groups = list(embeddings.GROUPS)
+    elif args.modules:
+        curriculum = load_curriculum(roots.course)
+        chosen = [find_module(curriculum, key) for key in args.modules]
+        names = _in_model_order(n for m in chosen for n in m.models)
+        groups = [g for g in embeddings.GROUPS if any(g in module_groups(m) for m in chosen)]
+    else:
+        names = models_needed(roots)
+        groups = [g for g in groups_needed(roots) if g in embeddings.GROUPS]
+    unknown = [n for n in names if n not in embeddings.MODELS]
+    if unknown:
+        print(f"curriculum.toml's needs_models names model(s) the course doesn't have: "
+              f"{', '.join(unknown)}. The models are: {', '.join(embeddings.MODELS)}.",
+              file=sys.stderr)
+        return 1
+    if args.needed:
+        # For CI, as GitHub step outputs: whether to fetch models, which, their cache key, and the
+        # `--group` arguments for the one `uv sync` that installs every on-demand group the
+        # started modules need (empty when they need none).
+        print(f"needed={'true' if names else 'false'}\nmodels={','.join(names)}\n"
+              f"cache-key={models_cache_key(names or ['embedder'])}\n"
+              f"groups={' '.join(f'--group {g}' for g in groups)}")
+        return 0
+    failed = 0
+    for name in names or ["embedder"]:
+        m = embeddings.hub_model(name)
+        folder = embeddings.cached_path(name)
+        if folder is not None:
+            size = embeddings.model_size(name) / 1e6
+            print(f"The {m.what} {m.repo} is already here: {folder} ({size:.0f} MB).")
+            continue
+        print(f"Downloading the {m.what} {m.repo} (about {m.about_mb} MB, once)...", flush=True)
+        try:
+            folder = embeddings.download(name)
+        except AssertionError as err:  # FriendlyFailure
+            print(getattr(err, "friendly", str(err)), file=sys.stderr)
+            failed = 1
+            continue
+        size = embeddings.model_size(name) / 1e6
+        print(ui.green(f"✓ Saved {m.repo} to {folder} ({size:.0f} MB). Checks use it from "
+                       "there, with no network."))
+    return failed
+
+
 # --------------------------------------------------------------------------- maintainers
 
 
@@ -490,6 +763,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("upgrade", help="update lessons and tests to the latest course release")
     sp.add_argument("--to", help="a specific version, e.g. v0.2.0")
     sp.set_defaults(func=cmd_upgrade)
+
+    sp = sub.add_parser("fake-llm", help="run a module's fake model server, for trying your code by hand")
+    sp.add_argument("module", nargs="?", help="module name, e.g. llm-first-call")
+    sp.add_argument("--port", type=int, default=8100, help="port to listen on (default 8100)")
+    sp.add_argument("--background", action="store_true",
+                    help="start it in the background and return once it answers (for CI)")
+    sp.add_argument("--stop", action="store_true", help="stop the one started with --background")
+    sp.add_argument("--wait", type=float, default=90, help=argparse.SUPPRESS)
+    roots_args(sp)
+    sp.set_defaults(func=cmd_fake_llm)
+
+    sp = sub.add_parser("live", help="run your code on a real model (from .env) and record the run")
+    sp.add_argument("module", help="module name or number, e.g. llm-first-call")
+    roots_args(sp)
+    sp.set_defaults(func=cmd_live)
+
+    sp = sub.add_parser("models", help="download the local models the modules from 31 on use (once)")
+    sp.add_argument("modules", nargs="*", help="module names or numbers (default: the started ones)")
+    sp.add_argument("--all", action="store_true", help="every model the course uses")
+    sp.add_argument("--needed", action="store_true", help=argparse.SUPPRESS)
+    roots_args(sp)
+    sp.set_defaults(func=cmd_models)
 
     sp = sub.add_parser("ci", help=argparse.SUPPRESS)
     sp.add_argument("--progress-dir")

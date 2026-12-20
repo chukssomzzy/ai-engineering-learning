@@ -10,6 +10,8 @@ Press Ctrl+C in that terminal to stop it. While it runs, it answers at http://12
     /items/7?delay=2     the same, after waiting 2 seconds (any number up to 10)
     /broken/7            always fails, with status 500
     /flaky/7             fails twice with status 503, then works ("?fails=1" to fail once)
+    /limited/7           fails once with status 429 "too many requests" (and a Retry-After
+                         header), then works
     anything else        status 404, "not found"
 
 Every request prints a line here, with how many requests were in flight (being
@@ -17,6 +19,7 @@ answered) at the moment it arrived.
 """
 
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 PORT = 8765
 DELAY = 0.5  # seconds every answer takes, unless the address says ?delay=...
 MAX_DELAY = 10
+PRINT_LOCK = threading.Lock()
 
 
 class FakeAPI(ThreadingHTTPServer):
@@ -82,11 +86,17 @@ class Handler(BaseHTTPRequestHandler):
             entry["status"] = status
         if api.verbose:
             shown = self.path if len(self.path) < 24 else self.path[:21] + "..."
-            print(f"GET {shown:<24} -> {status}   ({entry['in_flight']} in flight)", flush=True)
+            # One write, newline included, under a lock: lines from requests that finish
+            # together can't run into each other.
+            with PRINT_LOCK:
+                sys.stdout.write(f"GET {shown:<24} -> {status}   ({entry['in_flight']} in flight)\n")
+                sys.stdout.flush()
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            if status == 429:
+                self.send_header("Retry-After", "1")  # "wait 1 second before you ask again"
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -111,6 +121,10 @@ def answer(path, query, seen):
         fails = int(fails) if fails.isdigit() else 2
         if seen <= fails:
             return 503, {"error": "busy, try again"}
+        return 200, item
+    if kind == "limited":
+        if seen <= 1:
+            return 429, {"error": "too many requests: wait, then try again"}
         return 200, item
     return 404, {"error": "not found"}
 

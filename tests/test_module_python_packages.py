@@ -5,7 +5,11 @@ written on top of a finished stage (python_packages.stage) and only changes what
 """
 
 import ast
+import doctest
+import json
 import re
+import subprocess
+import sys
 
 import pytest
 from helpers import ROOT, course, start
@@ -116,6 +120,15 @@ def test_task1_names_moved_but_tools_left_flat_is_fine(learner):
 TOOLS = pk.STAGE1_TOOLS
 USAGE = 'def main(argv):\n    if not argv:\n        print("usage: python -m reportcard <scores.csv>")\n        return 1\n'
 
+# The usage and error lines on stderr, where the lesson says messages belong.
+STDERR_USAGE = USAGE.replace('print("usage: python -m reportcard <scores.csv>")',
+                             'print("usage: python -m reportcard <scores.csv>", file=sys.stderr)')
+STDERR_MAIN = pk.MAIN_TASK4.replace(
+    'print("usage: python -m reportcard <scores.csv>")',
+    'print("usage: python -m reportcard <scores.csv>", file=sys.stderr)').replace(
+    'print(f"error: can\'t find {argv[0]}")', 'print(f"error: can\'t find {argv[0]}", file=sys.stderr)')
+assert STDERR_MAIN.count("file=sys.stderr") == 2 and STDERR_USAGE.count("file=sys.stderr") == 1
+
 # name: (stage it's written on, files written, files removed, the task that fails, text shown)
 MISTAKES = {
     # Task 1
@@ -163,6 +176,14 @@ MISTAKES = {
                          "printed 'B'"),
     "copy_in_report": (2, {"reportcard/report.py": REPORT + "\n\n" + GRADES.split('"""\n\n\n', 1)[1]}, [], 2,
                        "has its own copy of def grade"),
+    "report_imports_from_package_itself": (2, {"reportcard/report.py": REPORT.replace(
+        "from .grades import grade\nfrom .names import initials\n", "from reportcard import grade, initials\n")},
+        [], 2, "imports grade from the package itself"),
+    "report_imports_dot_from_package": (2, {"reportcard/report.py": REPORT.replace(
+        "from .grades import grade\nfrom .names import initials\n", "from . import grade, initials\n")},
+        [], 2, "imports grade from the package itself"),
+    "leftover_grades_next_to_package": (2, {"grades.py": GRADES}, [], 2, "grades.py is still there"),
+    "leftover_report_next_to_package": (2, {"report.py": REPORT}, [], 2, "report.py is still there"),
     # Task 3
     "main_file_misspelled": (2, {"reportcard/main.py": MAIN_TASK3}, [], 3,
                              "but there's work/python-packages/reportcard/main.py"),
@@ -183,6 +204,12 @@ MISTAKES = {
     "main_reads_sys_argv": (2, {"reportcard/__main__.py": MAIN_TASK3.replace(
         "    with open(argv[0]", "    argv = sys.argv[1:]\n    with open(argv[0]")}, [], 3,
         "didn't use the list it was given"),
+    "blank_lines_between_report_lines": (2, {"reportcard/__main__.py": MAIN_TASK3.replace(
+        'print(report_line(row["name"], int(row["score"])))',
+        'print(report_line(row["name"], int(row["score"])))\n            print()')}, [], 3,
+        "extra blank lines or spaces"),
+    "hard_coded_file_with_try": (3, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "open(argv[0]", 'open("scores.csv"')}, [], 3, "but marks.csv is there"),
     "argv_none_not_handled": (2, {"reportcard/__main__.py": MAIN.replace(
         "    if argv is None:\n        argv = sys.argv[1:]\n", "")}, [], 3, "argv is None"),
     # Task 4
@@ -194,6 +221,42 @@ MISTAKES = {
     "no_sys_exit": (4, {"reportcard/__main__.py": pk.MAIN_TASK4.replace("sys.exit(main(sys.argv[1:]))",
                                                                         "main(sys.argv[1:])")}, [], 4,
                     "make the bottom line sys.exit(main(sys.argv[1:]))"),
+    "missing_file_message_written_out": (3, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        'print(f"error: can\'t find {argv[0]}")', 'print("error: can\'t find nope.csv")')}, [], 4,
+        "error: can't find marks-2099.csv"),
+    "except_exception": (3, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "except FileNotFoundError:", "except Exception:")}, [], 4, "Your except catches too much"),
+    "bare_except": (3, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "except FileNotFoundError:", "except:")}, [], 4, "Your except catches too much"),
+    "except_exception_with_stderr_messages": (3, {"reportcard/__main__.py": STDERR_MAIN.replace(
+        "except FileNotFoundError:", "except Exception:")}, [], 4, "Your except catches too much"),
+    # A broad handler is refused even when its message is worded so it can't be mistaken for
+    # "can't find" (the old check only caught the ones that sounded like a missing file).
+    "except_exception_other_wording": (3, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "except FileNotFoundError:", "except Exception as e:").replace(
+        'print(f"error: can\'t find {argv[0]}")', 'print(f"error: {argv[0]}: {e}", file=sys.stderr)')},
+        [], 4, "`except Exception:` on line"),
+    "bare_except_other_wording": (3, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "except FileNotFoundError:", "except:").replace(
+        'print(f"error: can\'t find {argv[0]}")', 'print(f"error: problem with {argv[0]}")')},
+        [], 4, "`except:` on line"),
+    "except_exception_in_a_tuple": (3, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "except FileNotFoundError:", "except (FileNotFoundError, Exception):")}, [], 4,
+        "`except Exception:` on line"),
+    "missing_file_traceback_with_usage_on_stderr": (3, {"reportcard/__main__.py": MAIN_TASK3.replace(
+        "def main(argv):\n", STDERR_USAGE)}, [], 4, "Put the with block in a try:"),
+    # the same mistakes as for Task 3 and 5, when the usage and error lines are on stderr
+    "hard_coded_file_with_stderr_messages": (3, {"reportcard/__main__.py": STDERR_MAIN.replace(
+        "open(argv[0]", 'open("scores.csv"')}, [], 3, "but marks.csv is there"),
+    "argv_none_not_handled_with_stderr_messages": (2, {"reportcard/__main__.py": STDERR_MAIN.replace(
+        "def main(argv):\n", "def main(argv=None):\n").replace(
+        "sys.exit(main(sys.argv[1:]))", "sys.exit(main())")}, [], 3, "argv is None"),
+    "main_needs_argv_with_stderr_messages": (5, {"reportcard/__main__.py": STDERR_MAIN}, [], 5,
+                                             "argv needs a default"),
+    "argv_none_ignored_with_stderr_messages": (5, {"reportcard/__main__.py": STDERR_MAIN.replace(
+        "def main(argv):", "def main(argv=None):")}, [], 5, "it must read the arguments from sys.argv"),
+    "stderr_exit_code_zero": (4, {"reportcard/__main__.py": STDERR_MAIN.replace("return 1", "return 0")}, [], 4,
+                              "its exit code is 0"),
     # Task 5
     "no_pyproject": (4, {}, [], 5, "I can't find work/python-packages/pyproject.toml"),
     "pyproject_in_package": (4, {"reportcard/pyproject.toml": PYPROJECT}, [], 5,
@@ -226,6 +289,11 @@ MISTAKES = {
                             [], 5, "build-backend is 'hatchling'"),
     "no_build_requires": (5, {"pyproject.toml": PYPROJECT.replace('requires = ["hatchling"]\n', "")},
                           [], 5, "has no requires"),
+    "entry_names_the_wrong_function": (5, {"pyproject.toml": PYPROJECT.replace(
+        "reportcard.__main__:main", "reportcard.report:report_line")}, [], 5,
+        "The report command should run the whole report"),
+    "pyproject_with_a_byte_order_mark": (5, {"pyproject.toml": "\ufeff" + PYPROJECT}, [], 5,
+                                         "hidden byte-order mark"),
     "main_needs_argv": (5, {"reportcard/__main__.py": pk.MAIN_TASK4}, [], 5, "argv needs a default"),
     "argv_none_ignored": (5, {"reportcard/__main__.py": pk.MAIN_TASK4.replace("def main(argv):",
                                                                               "def main(argv=None):")}, [], 5,
@@ -248,6 +316,77 @@ def test_mistake_is_explained(learner, name):
     assert message in r.stdout, r.stdout
 
 
+@pytest.mark.parametrize("which", ["both_on_stderr", "only_the_error_on_stderr", "only_usage_on_stderr"])
+def test_messages_may_go_to_either_stream(learner, which):
+    """Released work printed them to stdout and stays green. The lesson now says stderr: also green."""
+    start(learner, "python-packages")
+    pk.solve_required(learner)
+    usage_out = 'print("usage: python -m reportcard <scores.csv>")'
+    error_out = 'print(f"error: can\'t find {argv[0]}")'
+    to_stderr = {"both_on_stderr": (usage_out, error_out), "only_the_error_on_stderr": (error_out,),
+                 "only_usage_on_stderr": (usage_out,)}[which]
+    main = pk.MAIN  # the finished __main__.py: main(argv=None), as Task 5 leaves it
+    for line in to_stderr:
+        assert line in main
+        main = main.replace(line, line[:-1] + ", file=sys.stderr)")
+    pk.write(learner, {"reportcard/__main__.py": main})
+    r = check(learner)
+    assert r.returncode == 0, r.stdout
+    assert "5/5 tasks done" in r.stdout and "✓ Task 4" in r.stdout, r.stdout
+
+
+def test_a_separate_handler_for_another_specific_error_is_left_alone(learner):
+    """Only the catch-everything handlers are refused: naming ValueError is a choice, not a trap."""
+    start(learner, "python-packages")
+    pk.stage(learner, 4)
+    pk.write(learner, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "    return 0\n", "    except ValueError:\n        print(\"error: a score isn't a number\")\n"
+        "        return 1\n    return 0\n")})
+    assert f"✓ Task 4: {TITLES[4]}" in check(learner).stdout
+
+
+def test_reference_task4_prints_to_stdout_and_stays_green(learner):
+    """The reference solution (and released learners' work) prints the messages to stdout."""
+    assert "file=sys.stderr" not in pk.MAIN_TASK4
+    start(learner, "python-packages")
+    pk.stage(learner, 4)
+    assert f"✓ Task 4: {TITLES[4]}" in check(learner).stdout
+
+
+def reads_the_starter_csv(path):
+    """A test that opens the CSV the way a learner running pytest from the course folder would."""
+    return pk.TESTS + f'''
+
+def test_the_starter_file_has_five_students():
+    import csv
+
+    with open({path!r}, newline="", encoding="utf-8") as f:
+        assert len(list(csv.DictReader(f))) == 5
+'''
+
+
+def test_a_hidden_byte_order_mark_at_the_start_of_a_python_file_is_fine(learner):
+    """Some editors save a BOM first. Python reads such a file, so the checks must too."""
+    start(learner, "python-packages")
+    pk.solve_required(learner)
+    for rel, text in [("reportcard/names.py", pk.NAMES), ("reportcard/__main__.py", pk.MAIN)]:
+        (pk.work(learner) / rel).write_text(text, encoding="utf-8-sig")
+    r = check(learner)
+    assert r.returncode == 0, r.stdout
+    assert "5/5 tasks done" in r.stdout, r.stdout
+
+
+def test_main_with_a_default_taken_from_sys_argv_passes(learner):
+    """def main(argv=sys.argv[1:]) works for the report command, so it's accepted."""
+    start(learner, "python-packages")
+    pk.solve_required(learner)
+    pk.write(learner, {"reportcard/__main__.py": pk.MAIN_TASK4.replace(
+        "def main(argv):", "def main(argv=sys.argv[1:]):").replace("sys.exit(main(sys.argv[1:]))", "sys.exit(main())")})
+    r = check(learner)
+    assert r.returncode == 0, r.stdout
+    assert "5/5 tasks done" in r.stdout, r.stdout
+
+
 # Task 6 (optional): written on top of the finished required tasks.
 TESTS_MISTAKES = {
     "no_pythonpath": ({"tests/test_reportcard.py": pk.TESTS}, PYPROJECT, "pythonpath = [\".\"]"),
@@ -263,6 +402,9 @@ TESTS_MISTAKES = {
     "report_bug_slips_through": ({"tests/test_reportcard.py": "from reportcard import grade\n\n\n"
                                   "def test_89_is_a_b():\n    assert grade(89) == \"B\"\n"},
                                  PYPROJECT + pk.PYTEST_CONFIG, "report_line() leaves out the grade"),
+    "csv_opened_by_a_path_relative_to_the_project": (
+        {"tests/test_reportcard.py": reads_the_starter_csv("scores.csv")}, PYPROJECT + pk.PYTEST_CONFIG,
+        "Path(__file__).parent.parent"),
     "test_file_not_in_tests": ({"test_reportcard.py": pk.TESTS}, PYPROJECT + pk.PYTEST_CONFIG,
                                "should be in a folder called tests"),
 }
@@ -277,3 +419,72 @@ def test_task6_mistake_is_explained(learner, name):
     r = check(learner)
     assert r.returncode == 0, r.stdout  # optional: the module is still complete
     assert "✗ Task 6 (optional)" in r.stdout and message in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("files", [
+    {"tests/reportcard_test.py": pk.TESTS},  # pytest also collects files that end in _test.py
+    {"tests/test_reportcard.py": reads_the_starter_csv("work/python-packages/scores.csv")},  # from the course folder
+], ids=["file_ends_in_test", "csv_opened_from_the_course_folder"])
+def test_task6_other_correct_tests_pass(learner, files):
+    start(learner, "python-packages")
+    pk.solve_required(learner)
+    pk.write(learner, {**files, "pyproject.toml": PYPROJECT + pk.PYTEST_CONFIG})
+    r = check(learner)
+    assert r.returncode == 0, r.stdout
+    assert "✓ Task 6 (optional)" in r.stdout, r.stdout
+
+
+# ---------------------------------------------------------------- the lesson's examples
+
+def section(heading):
+    text = (MODULE / "lesson.md").read_text().split(f"\n## {heading}\n")[1]
+    return text.split("\n## ")[0]
+
+
+def test_the_hello_example_sends_usage_to_stderr_and_the_greeting_to_stdout(tmp_path):
+    hello = re.search(r"```python\n(\"\"\"Say hello.*?)```", section("A main function"), re.DOTALL).group(1)
+    (tmp_path / "hello.py").write_text(hello)
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-m", "hello", *args], cwd=tmp_path, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+    nothing, ada = run(), run("Ada")
+    assert (nothing.returncode, nothing.stdout, nothing.stderr) == (1, "", "usage: python -m hello <name>\n")
+    assert (ada.returncode, ada.stdout, ada.stderr) == (0, "Hello, Ada!\n", "")
+
+
+def test_the_stdout_and_stderr_commands_print_what_the_lesson_says():
+    text = section("Messages, data and logs")
+    python_c = 'python -c "import sys; print(\'the data\'); print(\'a message\', file=sys.stderr)"'
+    for redirect, shown in (">", "a message"), ("2>", "the data"):
+        assert f"{python_c} {redirect} /dev/null\n" in text
+        # the lesson's `python` is the course's: run the same line with this interpreter
+        run = subprocess.run(f"{python_c.replace('python', sys.executable, 1)} {redirect} /dev/null", shell=True,
+                             capture_output=True, text=True, timeout=60)
+        shown_here = run.stderr if redirect == ">" else run.stdout
+        assert shown_here == shown + "\n", (redirect, run)
+        assert (run.stdout if redirect == ">" else run.stderr) == ""
+        assert f"It prints `{shown}`" in text or f"it prints `{shown}`" in text.lower() or f"prints `{shown}`" in text
+
+
+def test_the_logging_prompt_example_shows_what_python_shows():
+    """Run each >>> line in a fresh interpreter, with stderr and stdout together, as the terminal shows them."""
+    block = re.search(r"```python\n(>>> import logging.*?)```", section("Messages, data and logs"), re.DOTALL).group(1)
+    examples = doctest.DocTestParser().get_examples(block)
+    assert len(examples) == 7
+    script = (
+        "import sys, json\n"
+        "examples = json.loads(sys.argv[1])\n"
+        "ns = {'__name__': '__main__'}\n"
+        "for src in examples:\n"
+        "    exec(compile(src, '<stdin>', 'single'), ns)\n"
+        "    sys.stdout.flush(); sys.stderr.flush()\n"
+        "    print('\\x00', end='', flush=True)\n")
+    run = subprocess.run([sys.executable, "-c", script, json.dumps([e.source for e in examples])],
+                         capture_output=True, text=True, timeout=60, env={"PYTHONUNBUFFERED": "1", "PATH": ""})
+    assert run.returncode == 0, run.stderr
+    # stdout holds only the separators, stderr the log lines: pair each example with the stderr it added
+    log_lines = run.stderr.splitlines(keepends=True)
+    wanted = [e.want for e in examples]
+    assert "".join(log_lines) == "".join(wanted), (log_lines, wanted)

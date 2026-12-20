@@ -66,7 +66,8 @@ the port the server listens on. It answers these addresses:
 | `/items/7` | `{"id": 7, "name": "item 7"}`, after waiting half a second |
 | `/items/7?delay=2` | the same, after waiting 2 seconds |
 | `/broken/7` | always fails, with status 500 |
-| `/flaky/7` | fails twice with status 503, then works |
+| `/flaky/7` | fails twice with status 503, then works (`/flaky/7?fails=5` fails five times) |
+| `/limited/7` | fails once with status 429 "too many requests", then works |
 | anything else | status 404, "not found" |
 
 Each request prints a line in the server's terminal, like
@@ -162,7 +163,8 @@ then start a fresh `python`:
 ```
 
 - `async def` makes an **async function**. It can do something new: wait
-  without blocking anything.
+  without blocking anything. (**Blocking** means stopping the whole program
+  until something finishes.)
 - `await` means "wait here for this to finish, and let other work run in the
   meantime". `asyncio.sleep(1)` waits one second. You can only use `await`
   inside an `async def`.
@@ -246,7 +248,9 @@ Use "await" directly instead of "asyncio.run()".
 3
 ```
 
-The rest of the lesson uses this prompt for its examples. (Since its loop is
+The first line says "REPL": that's what Python calls the `>>>` prompt, where
+you type a line and see the answer straight away. The rest of the lesson uses
+this prompt for its examples. (Since its loop is
 already running, `asyncio.run()` gives the `RuntimeError` above here: just
 `await`.) `exit()` leaves it, as usual.
 
@@ -289,6 +293,12 @@ the whole program, event loop and all, so nothing else can run while it
 waits. Inside async code, never use `time.sleep()`. The same goes for
 anything else that waits without `await`, such as `httpx.get()`: in async
 code, use the async version (see *An async client: httpx.AsyncClient*).
+
+Many libraries have an async version, so look for one first. If a library
+only has the normal, blocking kind, don't call it straight from async code.
+Hand it to a separate worker thread instead, and await that:
+`result = await asyncio.to_thread(blocking_function, argument)`. The event
+loop carries on with other jobs while the thread waits.
 
 ## Many at once: asyncio.gather
 
@@ -351,14 +361,15 @@ The loop only **makes** the jobs: `cook(dish, seconds)` with no `await` gives
 back a coroutine that hasn't started, and `jobs.append` keeps it. Nothing runs
 until `gather` gets them. A list comprehension (from the lists module) does
 the same in one line:
-`jobs = [cook(dish, seconds) for dish, seconds in menu]`.
+`jobs = [cook(dish, seconds) for dish, seconds in menu]`, if
+`menu = [("tea", 3), ("toast", 2), ("eggs", 1)]`.
 
-Forget the star, `asyncio.gather(jobs)`, and you get
-`TypeError: unhashable type: 'list'`.
+Forget the star, `asyncio.gather(jobs)`, and you get a `TypeError` that ends
+with `unhashable type: 'list'`.
 
 ## Awaiting in a loop runs one at a time
 
-This looks like it fetches everything, and it does, but **one at a time**:
+This looks like it cooks every dish, and it does, but **one dish at a time**:
 
 ```python
 >>> async def one_at_a_time():
@@ -377,10 +388,11 @@ eggs is ready
 ['tea', 'toast', 'eggs']
 ```
 
-That took 6 seconds. `await` means "wait here until it's finished", so the
+That took 6 seconds (3 + 2 + 1), where `gather` took 3. `await` means "wait here until it's finished", so the
 loop doesn't make the next job until the last one is done. Nothing overlaps.
 It's the most common async mistake, because the code runs fine and gives the
-right answer: it's just slow. To run things at the same time, make all the
+right answer: it's just slow. Fetching with `client.get` in the same kind of
+loop would send one request, wait for its answer, and only then send the next. To run things at the same time, make all the
 jobs first, **without** `await`, then await them **together** with `gather`.
 
 ## An async client: httpx.AsyncClient
@@ -403,8 +415,9 @@ At the asyncio prompt:
 `client.get(url)` is async, so it needs `await`, and gives back the same kind
 of response as before. `response.json()` and `response.raise_for_status()`
 don't wait for anything, so they're normal methods: **no** `await` in front.
-(`await response.json()` crashes with
-`TypeError: object dict can't be used in 'await' expression`.)
+(`await response.json()` crashes with a `TypeError` that says an object
+`dict` "can't be used in 'await' expression". Newer versions of Python word
+it `'dict' object can't be awaited`.)
 
 Now ten at once:
 
@@ -424,9 +437,11 @@ Now ten at once:
 That took about half a second. Look at the server's terminal: the requests
 arrived with up to `(10 in flight)`.
 
-Make **one** client and share it between all your requests. A client keeps
-its connections to the server open and reuses them, which saves time on
-every request. Making a new client for each request throws that away, and
+Make **one** client and share it between all your requests. Opening a
+connection to a server takes time. With a real server, a client keeps its
+connections open and reuses them, which saves that time on every request.
+(The fake API closes each connection after it answers, so you won't see the
+saving here.) Making a new client for each request throws that away, and
 with thousands of requests it can run out of connections. The usual shape is:
 open one client at the top of the async part of your program, and pass it to
 every function that sends requests.
@@ -443,9 +458,15 @@ overload the server (or get you blocked by it, since real APIs limit how many
 requests you may send). You want "as many at once as possible, but never more
 than three".
 
-A **semaphore** is a counter of free places. Picture a small café with three
+A semaphore limits how many requests are **in flight** at the same moment. It
+does not limit how **fast** you send them: if each answer takes a tenth of a
+second, three places still let you send about thirty requests a second. An API
+that says "at most 10 requests per second" is a rate limit, which needs a
+different tool (and a later lesson).
+
+A **semaphore** is a counter of free places. Picture a small café with two
 tables and a queue at the door: a guest takes a free table, or waits in the
-queue until someone leaves. `asyncio.Semaphore(3)` has three places:
+queue until someone leaves. `asyncio.Semaphore(2)` has two places:
 
 ```python
 >>> async def cook_limited(dish, seconds, semaphore):
@@ -469,7 +490,9 @@ two places, tea and toast started; eggs waited until toast was done.
 
 The jobs only wait for each other if they share **the same** semaphore. Make
 it **once**, before you make the jobs, and pass that one semaphore to every
-job. A new semaphore for each job (or inside the function that uses it) gives
+job. Make it inside the async function that gets the limit, not at the top of
+the file, and give it that limit: `asyncio.Semaphore(limit)`, not a fixed
+number such as `Semaphore(3)`. A new semaphore for each job (or inside the function that uses it) gives
 every job a café of its own, and nothing is limited.
 
 ## When some of them fail
@@ -564,19 +587,20 @@ Some failures go away on their own: the server was busy for a moment (status
 503), or crashed and restarted (500 and up). For those, it's worth **trying
 again** a few times. Status 429 "too many requests" is another one: you
 asked too fast, so wait and ask again. Others won't change however often you
-ask: 404 "not found" means the address is wrong. In Task 6 you'll retry only
-errors with a status of 500 or more, to keep it simple.
+ask: 404 "not found" means the address is wrong. In Task 6 you'll retry a 429
+and any status of 500 or more, and nothing else.
 
 Don't retry straight away: a busy server needs a moment. Wait a little, and
 wait **twice as long** after each failure (half a second, then 1, then 2...).
 That's called **backoff**, and it gives the server room to recover. Wait with
 `await asyncio.sleep(delay)`, so other requests carry on meanwhile.
 
-Real code goes a little further, and you can add it later. A 429 answer often
-has a `Retry-After` header that says how many seconds to wait. Network errors
-such as `httpx.ConnectError` and `httpx.ReadTimeout` are worth retrying too.
-And adding a small random extra wait to each delay, called **jitter**, stops
-many clients from all retrying at the same moment.
+Real code goes a little further, and you'll add it later in the course. A 429 answer often has a `Retry-After`
+header that says how many seconds to wait (the fake API's `/limited/7` sends
+`Retry-After: 1`). Network errors such as `httpx.ConnectError` and
+`httpx.ReadTimeout` are worth retrying too. And adding a small random extra
+wait to each delay, called **jitter**, stops many clients from all retrying
+at the same moment.
 
 Here's the idea with the fake API's flaky address, which fails twice before
 it works:
@@ -587,7 +611,7 @@ it works:
 ...     for attempt in range(1, 4):
 ...         response = await client.get("http://127.0.0.1:8765/flaky/1")
 ...         print(attempt, response.status_code)
-...         if response.status_code < 500:
+...         if response.status_code != 429 and response.status_code < 500:
 ...             break
 ...         await asyncio.sleep(delay)
 ...         delay = delay * 2
@@ -618,7 +642,7 @@ module you wrote `raise` with an error after it, to make a new one.)
 | A semaphore made in the wrong place, or not used | More requests in flight than the limit | Make it once, before the jobs; `async with semaphore:` around each request |
 | No `return_exceptions=True` | One failure crashes the whole `gather` | `await asyncio.gather(*jobs, return_exceptions=True)`, then check each result |
 | `asyncio.run()` inside async code | `RuntimeError: asyncio.run() cannot be called from a running event loop` | Only in normal code, once. Inside `async def`, use `await` |
-| `await` outside `async def` | `SyntaxError: 'await' outside function` | Put it inside an `async def`, or use the asyncio prompt |
+| `await` outside `async def` | `SyntaxError: 'await' outside async function` (in a plain `def`) | Put it inside an `async def`, or use the asyncio prompt |
 
 ## Functions
 
@@ -681,18 +705,21 @@ makes **every** check fail.
 Read a traceback from the bottom up: the last line says **what** went wrong.
 In async code, the lines above it are often deep inside `asyncio` or `httpx`;
 look for the `File` lines that name `solution.py` to find **where** in your
-code. These are the ones you'll meet:
+code. Python's exact words change a little from one version to the next, so
+look for the key part, not every word. The left column below is the last
+line of the error; the fix is in the right column. These are the ones you'll
+meet:
 
 | Last line | What it usually means |
 |---|---|
 | `AttributeError: 'coroutine' object has no attribute 'json'` | `await` is missing in front of `client.get(url)`. |
-| `TypeError: object dict can't be used in 'await' expression` | `await` in front of something that isn't async, like `response.json()`. |
-| `TypeError: unhashable type: 'list'` | `asyncio.gather(jobs)`: put a star in front, `gather(*jobs)`. |
-| `TypeError: unhashable type: 'dict'` | `gather` got results instead of jobs: there's an `await` in the loop that makes the jobs. Append `fetch_one(client, url)`, without `await`. |
+| `TypeError: ... can't be used in 'await' expression` (newer Python: `TypeError: 'dict' object can't be awaited`) | `await` in front of something that isn't async, like `response.json()`. |
+| `TypeError: ... unhashable type: 'list'` | `asyncio.gather(jobs)`: put a star in front, `gather(*jobs)`. |
+| `TypeError: ... unhashable type: 'dict'` | `gather` got results instead of jobs: there's an `await` in the loop that makes the jobs. Append `fetch_one(client, url)`, without `await`. |
 | `TypeError: An asyncio.Future, a coroutine or an awaitable is required` | `gather` got something that isn't a coroutine, like `fetch_one` without its brackets. |
-| `TypeError: 'Semaphore' object does not support the context manager protocol` | `with semaphore:` should be `async with semaphore:`. The same for `AsyncClient`. |
+| `TypeError: ... object does not support the context manager protocol` | `with semaphore:` should be `async with semaphore:`. The same for `AsyncClient`. |
 | `RuntimeError: asyncio.run() cannot be called from a running event loop` | `asyncio.run()` inside async code. Use `await`. |
-| `SyntaxError: 'await' outside function` | `await` in a normal `def`, or at the normal prompt. |
+| `SyntaxError: 'await' outside async function` (or `'await' outside function`) | `await` in a normal `def` (or at the normal prompt): write `async def`. The course check says it in plain words: "`await` can only be used inside an `async def` function". |
 | `httpx.HTTPStatusError: Client error '404 Not Found' ...` | The address is wrong. Print it and check it. |
 | `RuntimeError: Cannot send a request, as the client has been closed.` | You used the client after its `async with` block ended. Indent that line under the `async with httpx.AsyncClient(...) as client:` line. |
 | `httpx.ConnectError: All connection attempts failed` | Nothing is answering at that address. Is the fake API running in your second terminal? |
@@ -796,7 +823,8 @@ back their data in the same order as `urls`:
    star: spreading a list into a call*). `gather` already keeps the results
    in the order of the jobs, so there's nothing to sort.
 3. Try `await fetch_all(client, urls)`, and watch the fake API's terminal:
-   you should see up to `(10 in flight)`. Check.
+   you should see up to `(10 in flight)`. With no urls at all, it gives back
+   an empty list, `[]`: `await fetch_all(client, [])`. Check.
 
 ### Task 3: Share one client
 
@@ -811,7 +839,8 @@ everything with `fetch_all`:
 
 1. Build the list of addresses: `urls = []`, then `for item_id in ids:` and
    `urls.append(f"{base_url}/items/{item_id}")`. Use the `base_url` you were
-   given, not `API`.
+   given, not `API`. `ids` can be any list or a `range`, such as
+   `range(1, 11)`, so loop over it with `for`.
 2. Open one client, `async with httpx.AsyncClient(timeout=10) as client:`,
    and inside that block, indented under it:
    `return await fetch_all(client, urls)`. The `async with` closes the client
@@ -824,6 +853,9 @@ everything with `fetch_all`:
    ```bash
    python work/python-async/solution.py
    ```
+
+   (If it says `No module named 'httpx'`, run
+   `uv run python work/python-async/solution.py` instead.)
 
    It prints ten items and `Fetched 10 items in 0.5 seconds` (or close).
    Read `main()` at the bottom of your file: it's normal code, so it starts
@@ -852,7 +884,9 @@ about 2 seconds: four rounds of half a second.
    `semaphore = asyncio.Semaphore(limit)`, before the loop.
 3. Then as in `fetch_all`, but each job is
    `fetch_one_limited(client, url, semaphore)`, all with that same semaphore.
-   `return await asyncio.gather(*jobs)`.
+   `return await asyncio.gather(*jobs)`: after the loop, lined up with `for`.
+   (A `return` indented inside the loop would end the function after the
+   first url.)
 4. Try it with limits of 3 and 1, watching the fake API's terminal. Check.
 
 ### Task 5: Keep going when some fail
@@ -877,8 +911,9 @@ request that worked, and the urls that failed, each in the order of `urls`:
    together: `for url, result in zip(urls, results):`. If
    `isinstance(result, Exception)`, append the **url** to `failed`;
    otherwise append the result to `items`.
-4. `return items, failed`. (Two values with a comma between them, as in the
-   text module's *Giving back two values*.) Try it, check, and commit and
+4. `return items, failed`, after the loop, lined up with `for`. (Two values
+   with a comma between them, as in the text module's *Giving back two
+   values*.) Try it, check, and commit and
    push your work:
 
 ```bash
@@ -897,10 +932,10 @@ This task is **optional**: the module is complete without it, and finishing it
 earns a ⭐ on your progress page.
 
 `fetch_with_retry(client, url, attempts=3, delay=0.1)` is `fetch_one` that
-tries again when the server answers 500 or more. It tries at most `attempts`
-times, waits `delay` seconds before the 2nd try, twice that before the 3rd,
-and so on. If the last try fails too, it raises that error. A 404 raises
-straight away:
+tries again when the server answers 429 "too many requests", or 500 or more.
+It tries at most `attempts` times, waits `delay` seconds before the 2nd try,
+twice that before the 3rd, and so on. If the last try fails too, it raises
+that error. Any other error status, like a 404, raises straight away:
 
 ```python
 >>> await fetch_with_retry(client, API + "/flaky/5")
@@ -912,17 +947,23 @@ The fake API's terminal shows `503`, `503`, then `200` for `/flaky/5`.
 1. Loop over the tries: `for attempt in range(1, attempts + 1):`.
 2. Inside, `try:` `return await fetch_one(client, url)`. If it works, the
    `return` ends the function, and the loop with it.
-3. `except httpx.HTTPStatusError as err:`. Inside it, if
-   `err.response.status_code < 500 or attempt == attempts:`, `raise` (on its
-   own: it raises the same error again). A status under 500 won't change, and
-   after the last try there's nothing left to do.
+3. `except httpx.HTTPStatusError as err:`. Inside it, first
+   `status = err.response.status_code`. Then, if
+   `(status != 429 and status < 500) or attempt == attempts:`, `raise` (on its
+   own: it raises the same error again). A 429 or a 500 and up may work next
+   time. Other 4xx statuses, like 404, won't change however often you ask.
+   And after the last try there's nothing left to do.
 4. After the `try`/`except`, still inside the loop, lined up with `try`:
    `await asyncio.sleep(delay)`, then `delay = delay * 2` (see *Trying again:
    retries and backoff*). Never `time.sleep()`: it would stop every other
    request too.
-5. Try it on a new flaky number each time (`/flaky/6`, `/flaky/7`...), and
-   on `/flaky/8?fails=5`, which fails five times: it should raise after 3
-   tries. Check, then commit and push:
+5. Try it on a new flaky number each time (`/flaky/6`, `/flaky/7`...), on
+   `/limited/9`, which answers 429 once and then works, and on
+   `/flaky/8?fails=5`, which fails five times: it should raise after 3
+   tries. If `/limited/9` answers 404, your copy of the fake API is older
+   than this step: stop it with Ctrl+C, run
+   `cp modules/python-async/starter/fake_api.py work/python-async/fake_api.py`,
+   and start it again. Check, then commit and push:
 
    ```bash
    git add -A

@@ -8,6 +8,19 @@
    top of its lesson what later modules assume you know.
    A check may take 120 seconds. Set `check_timeout = <seconds>` for a module whose
    tests need longer (building Docker images, starting a database).
+   Keys for LLM modules: `needs_models = true` when the checks run the course's
+   embedding model (`course start` then installs PyTorch, refusing on Intel Macs, and CI
+   installs it and fetches the model, see
+   [Retrieval modules](#retrieval-modules-3135-the-shared-contract)), or a list naming the local
+   models the checks run, e.g. `needs_models = ["embedder", "reranker"]` (see
+   [The local models](#the-local-models-embedder-reranker-second-embedder)),
+   `needs_groups = ["retrieval"]` when the checks need an on-demand dependency group but no
+   model (see [Dependency groups](#dependency-groups-retrieval-and-multimodal)), and
+   `live_needs = ["LLM_EMBED_MODEL"]` when the live run needs more than the usual three
+   variables (see [Live runs](#live-runs-uv-run-course-live-slug)).
+   `requires` never blocks: a module whose `requires` lists an optional module (module 32 lists
+   `docker-compose`) starts and passes like any other, with only a warning while the listed
+   module isn't done.
 2. Create `modules/<slug>/` with:
 
    | File | Purpose |
@@ -21,7 +34,8 @@
 
 ## The project: tasks that build one thing
 
-A module's hands-on part is one small project built in **3 to 6 numbered tasks**:
+A module's hands-on part is one small project built in **3 to 6 required tasks, plus up to 2
+optional ones** (a capstone may have more, so that no task goes long without a ✓):
 
 - **Task 1 is a quick win**: almost a copy of a lesson example, so a beginner gets
   a ✓ within minutes.
@@ -29,7 +43,7 @@ A module's hands-on part is one small project built in **3 to 6 numbered tasks**
   Never a disconnected exercise.
 - **Difficulty rises one step at a time.** Each task adds about one new idea or
   combines two the learner has already used.
-- **The last 1-2 tasks may be optional** (`OPTIONAL = True`): an extension of the
+- **Up to 2 optional tasks come last** (`OPTIONAL = True`): an extension of the
   same project for confident learners. A module is complete without them.
 
 One test file per task, named `tests/test_task<N>_<short_name>.py`:
@@ -94,6 +108,1358 @@ def test_greet():
 - Git checks read **committed** state (`git show HEAD:...`, `git log`).
 - Scenario and bundle checks assert on content and messages, never on hashes.
 
+### Platform tests in CI
+
+`.github/workflows/platform.yml` runs the platform's own tests (`tests/`) in
+four shards per Python version, each its own job, so a run takes minutes
+rather than half an hour. [pytest-split](https://jerry-git.github.io/pytest-split/)
+picks the shards so they take about the same time, using each test's time in
+`.test_durations`. A new test that isn't in the file yet counts as the average
+test, so the file only needs refreshing when one shard gets noticeably slower
+than the others.
+
+Which Python versions run depends on why the workflow runs. Learners are on
+3.12 (`.python-version`, the devcontainer, `check.yml`), so:
+
+- a **pull request** runs only 3.12 (4 jobs);
+- a **push to `main`** runs 3.12 and 3.13 (8 jobs);
+- a **weekly run** on `main` (Mondays, 06:00 UTC) runs both too, so a newer
+  Python's changes show up before the course moves to it (3.13 already
+  changed the reason phrase for HTTP 422);
+- you can run both on any branch **by hand**:
+  `gh workflow run platform.yml --ref <branch>`.
+
+Every CI job uploads the times it measured as an artifact
+(`durations-<python>-<group>`). To refresh, take them from a recent green run
+on `main` rather than running the whole suite yourself:
+
+```bash
+gh run list --workflow platform.yml --branch main --status success --limit 1
+gh run download <run-id> -p 'durations-3.12-*' -D /tmp/durations
+jq -S --indent 4 -s 'add' /tmp/durations/*/.test_durations > .test_durations
+```
+
+Commit `.test_durations` in a `ci:` pull request.
+
+## LLM modules: the fake model server
+
+LLM modules (25 onwards) are graded free and offline. Learners' code calls model APIs with
+plain `httpx` (no `openai` or provider SDK), and every check points that code at the course's
+fake model server, `src/course/fake_llm.py`. The fake answers like a real provider, from a JSON
+script that the module keeps. Live models stay optional: a learner may point the same code at
+Gemini's free tier, OpenRouter's free models or a local Ollama with their own key, but no check
+ever needs one.
+
+The fake is course-owned. Never copy it into `starter/`: a starter copy would go stale.
+
+### Endpoints
+
+| Endpoint | What it is |
+|---|---|
+| `POST /v1/chat/completions` | OpenAI-compatible chat completions. `"stream": true` sends server-sent events in OpenAI's chunk format, ending with `data: [DONE]`. |
+| `GET /v1/models`, `GET /v1/models/<id>` | The script's models, in OpenAI's list shape. |
+| `POST /v1/messages` | Anthropic-style Messages API, for module 26's adapter task. No streaming (a `stream: true` request gets a 400 that says so). |
+| `POST /v1/embeddings` | OpenAI-compatible embeddings, with real vectors from the course's embedding model (see [Embeddings](#embeddings-post-v1embeddings)). |
+
+`base_url` is the OpenAI-style base, `http://127.0.0.1:<port>/v1`: code adds
+`/chat/completions` to it. `url` is the root, `http://127.0.0.1:<port>`: Anthropic-style code
+adds `/v1/messages`.
+
+**Keys, like a real provider:**
+
+- `/v1/chat/completions` and `/v1/models` want `Authorization: Bearer <key>`.
+- `/v1/messages` wants `x-api-key: <key>` and an `anthropic-version` header (any value, for
+  example `2026-10-21`, the version in Anthropic's docs on 2026-12-11).
+- A missing, empty or malformed key gets a 401 in that provider's error shape. Any key that
+  isn't empty is accepted, unless the script sets `api_keys` or the check passes `api_key=`.
+
+**The fake checks requests the way providers do**, and answers 400 with a real-looking error
+when:
+
+- `model` or `messages` is missing, `messages` is empty, or a role is unknown;
+- an assistant `tool_calls` message isn't followed by one `tool` message for each call id, or a
+  `tool` message answers no call. On `/v1/messages`, the same goes for `tool_use` and
+  `tool_result` blocks;
+- `response_format` is `json_schema` with `"strict": true`, and an object in the schema lacks
+  `"additionalProperties": false` or doesn't list every property in `required`;
+- the body isn't JSON (for example, it was sent with `data=` instead of `json=`);
+- no rule matches and there is no `default`. The error names the last user message, so a learner
+  can see what was sent.
+
+It also answers 404 when the script lists `models` and the request names another, and 404 with
+a hint for a wrong URL (`/chat/completions` without `/v1`, or `/v1/v1/...`).
+
+### The script: `modules/<slug>/fake_llm.json`
+
+```json
+{
+  "description": "Explain-my-error helper: replies for module 26",
+  "model": "course-model",
+  "models": ["course-model", "course-reasoner"],
+  "rules": [
+    {"name": "rate-limited", "when": {"last_user": "please retry"},
+     "replies": [{"error": {"status": 429, "message": "Slow down.", "retry_after": 1}},
+                 {"text": "Got it on the second try."}]},
+    {"name": "weather", "when": {"tool": "get_weather", "last_role": "user"},
+     "reply": {"tool_calls": [{"name": "get_weather", "arguments": {"city": "Paris"}}]}},
+    {"name": "weather-answer", "when": {"last_role": "tool"},
+     "reply": {"text": "It's 18°C in Paris."}},
+    {"name": "extract", "when": {"response_format_type": "json_schema"},
+     "reply": {"json": {"name": "Ada", "email": "ada@example.com"}}},
+    {"name": "cut-off", "when": {"last_user": "essay"},
+     "reply": {"text": "Once upon a", "finish_reason": "length"}},
+    {"name": "refuse", "when": {"last_user": "pick a lock"},
+     "reply": {"refusal": "I can't help with that."}},
+    {"name": "reasoner", "when": {"model": "course-reasoner"},
+     "reply": {"text": "42", "usage": {"prompt_tokens": 20, "reasoning_tokens": 300}}},
+    {"name": "explain", "when": {"last_user_regex": "(?i)NameError"},
+     "reply": {"text": "A NameError means Python doesn't know that name yet."}}
+  ],
+  "default": {"text": "I'm the course's fake model."}
+}
+```
+
+Top-level keys (all optional):
+
+| Key | Meaning |
+|---|---|
+| `model` | The model named in `GET /v1/models` when `models` is absent. Default `course-model`. |
+| `models` | The models that exist. A request for any other gets a 404 `model_not_found`. |
+| `api_keys` | The only keys accepted. Leave it out to accept any non-empty key. |
+| `rules` | A list of rules, tried in order: the **first** match answers. Put specific rules first. |
+| `default` | The reply when no rule matches. Without it, no match is a 400 `no_matching_rule`. |
+| `embedding_models` | The model names `/v1/embeddings` accepts, e.g. `["course-embed"]`; any other gets a 404 `model_not_found`. Leave it out to accept any name. Listing them also loads the embedding model when the server starts, and adds them to `GET /v1/models`. |
+| `prompt_cache` | Simulated prompt caching, e.g. `{"min_tokens": 1024, "block": 128}` (those are the defaults of each). See [Prompt caching](#prompt-caching-prompt_cache). |
+| `description` | A note for authors. Ignored. |
+
+A rule is `{"name": ..., "when": {...}, "reply": {...}}`, or `"replies": [...]` instead of
+`"reply"`: the rule's first match gets the first reply, the second gets the second, and the last
+one repeats. That's how to script "429, then success" for a retry task. `name` shows up in the
+request log and in `requests[i]["rule"]` (the rule's index if it has no name).
+
+`when` lists conditions that must **all** hold. Leave `when` out to match everything.
+
+| Condition | Holds when |
+|---|---|
+| `api` | `"openai"` (`/v1/chat/completions`) or `"anthropic"` (`/v1/messages`) |
+| `model` | the request's `model` equals this |
+| `last_user` | the last user message contains this text (ignoring case) |
+| `last_user_regex` | `re.search` finds this in the last user message (add `(?i)` to ignore case) |
+| `system` / `has_system` | the system prompt contains this text (ignoring case) / there is (or isn't) one. In OpenAI requests, `system` and `developer` messages; in Anthropic ones, the top-level `system` |
+| `any_message` | any message, the system prompt included, contains this text (ignoring case) |
+| `has_tools` / `tool` | the request has (or hasn't) `tools` / has a tool with this name |
+| `has_response_format` / `response_format_type` | the request has a `response_format` / its `type` is this (`json_schema`, `json_object`, `text`). On `/v1/messages`, `has_response_format` means `output_config` is set |
+| `stream` | `stream` is (or isn't) true |
+| `last_role` | the last message's role: `user`, `assistant`, `system`, `developer` or `tool`. An Anthropic user message made only of `tool_result` blocks counts as `tool` |
+| `message_count` / `min_messages` | exactly / at least this many messages (the system prompt counts in OpenAI requests) |
+| `params` | each listed top-level field equals this value, e.g. `{"temperature": 0}` |
+| `has_image` / `has_audio` | some message (not only the last) has (or hasn't) an image / audio content part (module 44; see [Image and audio parts](#the-fake-image-and-audio-parts-module-44)) |
+| `call` | this is the Nth model request the server has answered (1 is the first) |
+
+The "last user message" is the last one a person wrote: tool results don't count.
+
+**Variants by run.** Anywhere a reply goes (`reply`, each item of `replies`, `default`), it may
+instead be `{"variants": [<reply>, <reply>, ...]}`. The fake counts how many times each task has
+been run, and run N of a task gets `variants[(N - 1) % n]` on every request of that run. So
+running one task 3 times in a row gets three different runs, the same three every time a fresh
+server does it: that is how module 37's agent eval runs each task 3 times. The learner's code
+sends nothing special: no `seed`, no extra field, no header.
+
+How a request is placed in a run:
+
+1. Its **task** is the first message a person wrote (the first `user` message that isn't only
+   tool results). A request with none has no run and gets the first variant.
+2. A request is **fresh** while nothing has answered yet: no `assistant` message and no tool
+   result anywhere in it (system and user messages only). A fresh request **starts a run**: it
+   is run N where N counts how often this server has seen that same start, meaning the same API,
+   `model`, system prompt, tool names and task.
+3. Every other request belongs to the **latest run of its task**.
+
+So an agent that makes a plan call (`[system: "Make a plan", user: task]`, no tools) and then
+starts its tool loop from the same task (`[system: "You are an agent", user: task, ...]`, with
+tools) is in one run: the two fresh calls differ in system prompt or tools (they must, for the
+script to answer one with a plan and the other with a tool call), so each counts 1 on the first
+run, 2 on the second, and so on. The loop's later calls (assistant and tool messages in them)
+join the latest run.
+
+```json
+{"name": "plan", "when": {"system": "make a plan", "has_tools": false},
+ "reply": {"variants": [{"text": "Search, then answer."}, {"text": "Search for reflog."},
+                        {"text": "Answer from memory."}]}},
+{"name": "answer-step", "when": {"any_message": "lost commit", "last_role": "tool"},
+ "reply": {"variants": [{"text": "git-undo: run git reflog."},
+                        {"text": "The git-undo lesson: git reflog shows it."},
+                        {"text": "git reflog"}]}},
+{"name": "search-step", "when": {"any_message": "lost commit", "has_tools": true},
+ "reply": {"variants": [
+   {"tool_calls": [{"name": "search_lessons", "arguments": {"query": "get back a lost commit"}}]},
+   {"tool_calls": [{"name": "search_lessons", "arguments": {"query": "reflog"}}]},
+   {"text": "Try git log."}]}}
+```
+
+Run 1 plans, searches "get back a lost commit" and answers with variant 0; run 2 searches
+"reflog"; run 3 answers "Try git log." with no tool call (a planned failure); run 4 is run 1
+again.
+
+- It works the same for text, `json`, tool calls, errors and refusals, on `/v1/chat/completions`
+  and `/v1/messages`, and for every step of a stateless multi-step tool loop (module 29's
+  style: `last_role`, `any_message`, `min_messages` pick the step). Give every rule of one
+  scenario the same number of variants (3, for 3 runs per task), so a run takes one path
+  through all of them, and a second pass of the eval on a long-running `course fake-llm` gives
+  the same results as the first.
+- **Runs must be sequential.** Two runs of the same task at the same time (threads, `asyncio`)
+  can't be told apart; different tasks at once are fine.
+- **The counts live in memory.** They start again when the server starts (each check's
+  `fake_llm()` is fresh) and on `clear()`. A learner's long-running `course fake-llm` keeps
+  counting across runs of their script, which is why scenarios use 3 variants.
+- Each request records `requests[i]["run"]` (its run, or `None` without a task) and
+  `requests[i]["variant"]` (the index that answered, `None` for a reply without variants). The
+  CLI's request log shows both for a variant reply: `(rule 'search-step', run 2, variant 1)`.
+- **Never send `seed`.** OpenAI's [chat reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+  (checked 2026-12-18) has it (an integer, Beta, "best effort" determinism), but **Gemini's
+  OpenAI-compatible endpoint rejects it** with a 400 ("Invalid JSON payload received. Unknown
+  name \"seed\": Cannot find field.", tried with a real call 2026-12-18). The fake ignores
+  `seed`, like any field it doesn't use; a check may fail kindly if a learner's request body
+  has one, since their live run would fail on Gemini. Lessons don't promise that a real model's
+  runs repeat.
+
+`call` and `replies` count from when the server started. A check's server is fresh each time,
+but a learner's `uv run course fake-llm` keeps running, so a second run of their script carries
+on from call N+1. Prefer stateless conditions (`last_role`, `message_count`, `last_user`) for
+anything a learner will also try by hand.
+
+A reply holds exactly one of these, except that `text` and `tool_calls` may go together:
+
+| Reply | What the learner's code receives |
+|---|---|
+| `{"text": "..."}` | `message.content` is the text; `finish_reason` `stop` |
+| `{"json": <any JSON value>}` | `message.content` is that value as a JSON **string**, ready for `json.loads` or Pydantic |
+| `{"tool_calls": [{"name": "...", "arguments": {...}, "id": "call_x"}]}` | `message.content` is `null`, `message.tool_calls` lists them, `finish_reason` `tool_calls`. `arguments` is sent as a JSON string, as real APIs do. To send arguments that aren't valid JSON, write `arguments` as a string. `id` is optional; ids are made up otherwise |
+| `{"refusal": "..."}` | `message.content` is `null`, `message.refusal` is the text, `finish_reason` `stop` |
+| `{"error": {"status": 429, "message": "...", "retry_after": 2}}` | that HTTP status with a JSON error body. Optional: `type`, `code`, `param`, `retry_after` (sends `Retry-After`). Types and codes default to OpenAI's documented ones where its docs give them: 400 `invalid_request_error`, 429 `rate_limit_error` (code `null`), 503 `service_unavailable_error`/`server_is_overloaded`. For 401 (`invalid_request_error`/`invalid_api_key`) and 500 (`server_error`) the docs give no type, so these are the course's. Set `type` and `code` yourself when a check depends on them |
+
+Reply modifiers:
+
+- **`finish_reason`**: `"length"` makes a reply cut off by the token limit. Write the cut-off
+  text yourself, e.g. half a JSON object. Also `stop`, `tool_calls` or `content_filter`.
+- **`usage`**: any of `prompt_tokens`, `completion_tokens`, `reasoning_tokens` and
+  `cached_tokens`. Whatever is left out is estimated at about 4 characters a token, which is not
+  a real tokenizer, so give exact numbers whenever a check compares them. `completion_tokens`
+  **includes** `reasoning_tokens`, as on real reasoning models: with only `reasoning_tokens: 300`
+  and the text `"42"`, `completion_tokens` is 301. Every reply carries a full `usage` block:
+  `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_tokens_details.cached_tokens`
+  and `completion_tokens_details.reasoning_tokens`.
+- **`delay`**: seconds (up to 30) to wait before answering, to test timeouts.
+- **`chunk_delay`**: seconds between streamed chunks.
+- **`model`**: the model name in the reply (default: the one the request asked for).
+
+The fake checks the script when it loads it, and names the file, the rule and the unknown key
+for any mistake.
+
+**Streaming** (`"stream": true` on `/v1/chat/completions`): `Content-Type: text/event-stream`,
+chunked, one `data: {chunk}` event per chunk, separated by blank lines.
+
+1. The first chunk's delta is `{"role": "assistant", "content": ""}`. When the reply has no
+   text, `content` is `null`.
+2. The text follows in word-sized pieces, as `{"content": "..."}` deltas, or `{"refusal": "..."}`
+   for a refusal.
+3. Each tool call follows: first `{"index", "id", "type": "function", "function": {"name",
+   "arguments": ""}}`, then deltas with only `index` and `function.arguments` fragments.
+4. A last chunk has an empty delta and the `finish_reason`.
+5. With `"stream_options": {"include_usage": true}`, one more chunk follows, with
+   `"choices": []` and the `usage`. Every other chunk then has `"usage": null`.
+6. The stream ends with `data: [DONE]`.
+
+An error reply is never streamed: it's the same JSON error as without `stream`.
+
+**`/v1/messages`** uses the same rules and replies, sent in Anthropic's shape:
+
+- `text` and `json` become a `text` block.
+- `tool_calls` become `tool_use` blocks, with `input` as an object.
+- `stop_reason` is `end_turn`, `max_tokens` (for `"finish_reason": "length"`) or `tool_use`.
+- A refusal is `"content": []`, with `stop_reason` `refusal` and `stop_details`.
+- Usage is `input_tokens` and `output_tokens`; `output_tokens` includes reasoning tokens.
+- An error is `{"type": "error", "error": {"type", "message"}, "request_id"}`. The types are
+  `authentication_error`, `rate_limit_error`, `api_error`, `overloaded_error` (529) and so on.
+
+### Embeddings: `POST /v1/embeddings`
+
+OpenAI's shape ([API reference](https://developers.openai.com/api/reference/resources/embeddings/methods/create),
+checked 2026-12-12), which Gemini's and Ollama's OpenAI-compatible endpoints share:
+
+```json
+// request
+{"model": "course-embed", "input": ["How do I undo a commit?", "git revert ..."]}
+// response
+{"object": "list",
+ "data": [{"object": "embedding", "index": 0, "embedding": [0.0123, -0.0456, ...]}, ...],
+ "model": "course-embed",
+ "usage": {"prompt_tokens": 12, "total_tokens": 12}}
+```
+
+- **The vectors are real**: `course.embeddings.embed` (BAAI/bge-small-en-v1.5, 384 numbers,
+  normalised), so similar texts really do score higher, and a check can compare a learner's
+  ranking with the reference one. `usage` counts tokens with `course.tokenizer`.
+- **`input`**: one string, or a list of 1 to 2,048 strings (OpenAI's limit). Token-id arrays,
+  which OpenAI also takes, get a 400 here, as do an empty list and an empty or blank string.
+- **`encoding_format`**: `"float"` (the default) only. `"base64"` gets a 400 that says to leave
+  it out.
+- **`dimensions`**: when it is smaller than 384, each vector is cut to its first `dimensions`
+  numbers and scaled back to length 1. That is what OpenAI's `text-embedding-3` models do with
+  `dimensions`. Gemini's `gemini-embedding-001` also shortens (128 to 3072, default 3072), but
+  its docs say only the full 3072 is normalised and you must normalise shorter ones yourself;
+  `gemini-embedding-2` normalises them for you. A `dimensions` of 384 or more is ignored here.
+- **Keys and errors**: the same `Authorization: Bearer` check as chat, and OpenAI's error shape.
+  `model` missing is a 400; a model not in `embedding_models` is a 404.
+- **Rules don't apply** to embeddings: a script can't make them fail or delay.
+- Recorded like every request; `llm.embedding_requests` lists only these, and
+  `model_requests` still lists only chat and messages.
+
+The model loads when the server starts, if the script lists `embedding_models` (so a learner's
+first request doesn't time out waiting about 10 seconds for it), or on the first embeddings
+request otherwise. If it can't load (not downloaded, and no network or `HF_HUB_OFFLINE=1`), the
+request gets a 500 naming the fix, and `fake_llm()` fails the check with that same friendly
+message, even if the learner's code went on to fail on the 500.
+
+### Prompt caching: `prompt_cache`
+
+With `"prompt_cache": {"min_tokens": 1024, "block": 128}` in the script, the fake reports
+cached tokens the way providers do when a request starts with the same text as an earlier one:
+
+1. Each request is written out as one text in the order providers build (and cache) a prompt:
+   the `tools` definitions, then the system prompt (Anthropic's top-level `system`), then each
+   message's role, its content and its tool calls. That text is tokenized with
+   `course.tokenizer`.
+2. The longest token prefix it shares with any earlier request to the same model, on the same
+   API, since the server started (or since `clear()`) is found.
+3. If that prefix is at least `min_tokens`, `cached_tokens = floor(prefix / block) * block`.
+   Otherwise 0.
+
+It shows as `usage.prompt_tokens_details.cached_tokens` on `/v1/chat/completions` (streamed
+too, in the usage chunk) and as `cache_read_input_tokens` on `/v1/messages`. With
+`prompt_cache` on, `prompt_tokens` is the same tokenizer's count of that text, so cached never
+exceeds it. On `/v1/messages`, `input_tokens` is then only the uncached part, as Anthropic
+documents (`input_tokens + cache_read_input_tokens` is the whole prompt). An explicit
+`cached_tokens` in a reply's `usage` always wins over the simulation. Without `prompt_cache`,
+nothing is ever cached.
+
+How this compares with the real providers (their docs, checked 2026-12-12):
+
+- **OpenAI** ([prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching)):
+  caching is automatic. For GPT-5.6 and later the minimum cacheable prefix is 1,024 tokens and
+  `cached_tokens` is the exact boundary; for earlier models the minimum "varies by request
+  settings" and `cached_tokens` is rounded down to a multiple of 128. No current model is
+  documented with both, so the defaults here (1,024 and 128) are a simplification that mixes
+  the two: set `"block": 1` to mimic GPT-5.6's exact reporting.
+  The guide now shows `usage.input_tokens_details.cached_tokens` (the Responses API); Chat
+  Completions reports `usage.prompt_tokens_details.cached_tokens`.
+- **Gemini** ([context caching](https://aistudio.google.com/docs/caching)): implicit
+  caching is on by default for Gemini 2.5 and newer, with a minimum of 4,096 input tokens on
+  Gemini 3 and 4 models (2,048 on 2.5), best-effort. Explicit caching (cache objects you create,
+  with a TTL) is a separate API. The fake simulates only the implicit kind; set `min_tokens` to
+  match the model a lesson names.
+- **Anthropic** ([prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)):
+  nothing is cached unless the request asks with `cache_control`, either one top-level
+  `cache_control` (automatic caching) or on content blocks (explicit breakpoints). The prefix is
+  `tools`, then `system`, then `messages`. Minimums are 512 to 4,096 tokens depending on the
+  model. So on `/v1/messages` the fake caches only requests that contain `cache_control`
+  anywhere, and ignores where the breakpoints are; it never reports
+  `cache_creation_input_tokens`.
+
+### In checks: `fake_llm()`
+
+```python
+from course.testing import expect, fake_llm, load_solution
+
+def test_sends_the_question():
+    """ask() sends your question and returns the reply"""
+    s = load_solution("solution.py")
+    with fake_llm(api_key="course-test-key") as llm:         # this module's fake_llm.json
+        answer = s.ask(llm.base_url, "course-test-key", "What does NameError mean?")
+        sent = llm.model_requests[-1]
+    expect(sent["body"]["messages"][-1]["content"] == "What does NameError mean?", "...")
+    expect(answer.startswith("A NameError"), "...")
+```
+
+- `fake_llm(script=None, *, api_key=None)` starts the server on a free port in a thread. The
+  port is chosen by the operating system, so it's safe under `pytest -n` (xdist). The server
+  always stops when the `with` block ends.
+- `script` is one of: nothing (this module's `modules/<slug>/fake_llm.json`), another module's
+  slug, a path to a `.json` file, or a dict (handy in platform tests).
+- `api_key`: only this key is accepted, and any other gets a 401. Use it to prove the learner's
+  code sent the key it was given, or the one from `.env`.
+- A broken script raises `RuntimeError`, not a friendly failure: it's the course's bug.
+
+The server it yields (`FakeLLMServer`) has:
+
+- `base_url` (`http://127.0.0.1:<port>/v1`) and `url` (`http://127.0.0.1:<port>`).
+- `requests`: every request, oldest first.
+- `model_requests`: only those sent to `/v1/chat/completions` or `/v1/messages`.
+- `embedding_requests`: only those sent to `/v1/embeddings`.
+- `last_request`, and `clear()` to forget the requests and restart call counts, `replies`
+  sequences, run counts (variants by run) and the simulated prompt cache.
+
+Each recorded request is a dict:
+
+| Key | Value |
+|---|---|
+| `method`, `path` | e.g. `"POST"`, `"/v1/chat/completions"` |
+| `headers` | names in lower case; the key masked to its last 4 characters (`"Bearer …-key"`) |
+| `body` | the parsed JSON body, or `None` |
+| `raw_body` | the body as text when it wasn't JSON, else `None` |
+| `api` | `"openai"` or `"anthropic"` |
+| `key` | the key sent, masked (`"…-key"`), or `None` |
+| `auth_ok` | whether the key was accepted |
+| `stream` | whether `stream` was true |
+| `rule` | the name (or index) of the rule that answered, `"default"`, or `None` |
+| `run` | which run of its task the request belongs to (see variants by run), or `None` |
+| `variant` | the index of the variant that answered (see variants by run), or `None` |
+| `status` | the HTTP status sent back |
+
+Judge what was **sent** (`body`), not the learner's printed output alone. For a missing key,
+check `auth_ok` and `status` rather than parsing messages.
+
+### For learners: `uv run course fake-llm <slug>`
+
+```text
+$ uv run course fake-llm llm-first-call
+Fake model server for llm-first-call, with course-model
+  OpenAI-compatible base URL: http://127.0.0.1:8100/v1
+  Anthropic-style messages:   http://127.0.0.1:8100/v1/messages
+  Any key that isn't empty works, for example course-test-key. It never calls a real model.
+Ready: http://127.0.0.1:8100/v1  (press Ctrl+C to stop it)
+POST /v1/chat/completions -> 200  (rule 'explain')
+```
+
+It serves `modules/<slug>/fake_llm.json` on port 8100 (`--port` picks another) until Ctrl+C,
+and prints one line per request. The line that starts with `Ready:` comes last, and is flushed.
+Tests can run it with `--port 0` and read the real port from that line. If the port is taken,
+it says so and suggests `--port 8101`. Lessons tell learners to start it in a second terminal,
+as python-http does with its fake weather API.
+
+**In the background, for CI** (module 36's regression gate runs in the learner's own GitHub
+workflow, on the fake, with no secrets):
+
+```yaml
+      - run: uv run --no-sync course fake-llm llm-judges --background
+      - run: uv run --no-sync python work/llm-judges/gate.py   # the learner's evals
+      - if: always()
+        run: uv run --no-sync course fake-llm --stop
+```
+
+- `--background` starts the same server as a detached process and returns only once it answers
+  (it waits for the `Ready:` line, then checks that the port answers with this module's
+  `X-Course-Fake` header). It prints `Ready: <base_url>` last, like the foreground command, so
+  `--port 0` works too. It exits 1, printing the server's own output, if the server fails (the
+  port is taken, the script is broken) or isn't ready within 90 seconds (an `embedding_models`
+  script loads the model first). If this module's fake is already running on that port, it says
+  so and exits 0.
+- The server's output goes to `.cache/course-fake-llm/<slug>.log` in the course folder (the
+  root `.gitignore` ignores `.cache/`); add `cat .cache/course-fake-llm/*.log` to a failure step
+  to see its request log. Its process id is in `.cache/course-fake-llm/port-<port>.json`.
+- `--stop` (with `--port <n>` for another port) stops the one `--background` started and exits
+  0, also when it had already stopped. It refuses (exit 1) to stop a server it didn't start,
+  e.g. one running in a learner's terminal. GitHub kills leftover processes when a job ends
+  anyway, so the stop step is tidiness.
+- A module whose fake has `embedding_models`, or whose evals embed, needs the `retrieval` group
+  and the model in the learner's workflow too: copy the install, cache and `course models`
+  steps from `check.yml`.
+- `course upgrade` replaces only the course's own three workflows
+  (`.github/workflows/check.yml`, `platform.yml`, `release-please.yml`), never a learner's
+  `evals.yml` (`tests/test_platform.py` checks it).
+
+### Counting tokens: `course.tokenizer`
+
+The course ships one tokenizer, SmolLM2-135M's (the model module 43 fine-tunes), as
+`src/course/data/smollm2-135m-tokenizer.json`. The source, revision and Apache-2.0 licence are in
+`src/course/data/README.md`. It loads from that file with the `tokenizers` package (the `llm`
+dependency group) and never touches the network, so checks stay offline.
+
+```python
+from course.tokenizer import count_tokens, load_tokenizer
+
+tok = load_tokenizer()                      # a tokenizers.Tokenizer, loaded once and cached
+tok.encode("Hello, world!").tokens          # ['Hello', ',', 'Ġworld', '!']
+tok.encode("Hello, world!").ids             # [19556, 28, 905, 17]
+count_tokens("Hello, world!")               # 4 (no special tokens added)
+```
+
+- Learners' code may import `course.tokenizer` too, or load the same file with
+  `Tokenizer.from_file(...)`. Never call `Tokenizer.from_pretrained(...)` or `tiktoken` in a
+  graded path: they download their vocabularies on first use, and grading runs offline.
+- `Ġ` marks a token that starts with a space. The vocabulary has 49,152 tokens.
+- Its counts are SmolLM2's. A hosted model's `usage` numbers come from that model's own
+  tokenizer and will differ a little, so lessons present the count as an estimate, and the fake
+  model's scripts give exact `usage` numbers where a check compares them.
+
+### Keys and `.env`
+
+- **The course's key is `course-test-key`** (`course.fake_llm.TEST_KEY`). Never write anything
+  shaped like a real key in a lesson, starter, script or test: GitHub's secret scanning and push
+  protection would flag the learner's repo. A test that needs a real-looking key builds it at
+  runtime from pieces, as `tests/test_fake_llm.py` does. Describe real keys in words ("an OpenAI
+  key starts with `sk-`"), never with a full example.
+- **Keys live in `.env` at the repo root**, loaded with `python-dotenv` (the `llm` dependency
+  group), and `.env` is in `.gitignore`. Module 26 teaches it. One `.env` serves the whole track,
+  with three variables that point at the learner's REAL provider: `LLM_BASE_URL`, `LLM_API_KEY`
+  and `LLM_MODEL`. Learner code reads these three from the environment. Checks never read
+  `.env`: they set the three themselves, pointing at the fake (`llm.base_url`,
+  `course-test-key`, the script's model). A `.env.example` with the three names and no values
+  may be committed.
+- **Each module also has its own `work/<slug>/.env`**, copied from `starter/.env.example`, that
+  points at the fake (`http://127.0.0.1:8100/v1`, `course-test-key`). Learner code loads the
+  module `.env` first and the root one second. `load_dotenv` never overrides a variable that is
+  already set, so a plain run hits the fake (and the lesson's printed outputs stay true) even
+  when the root `.env` holds a real key, while `uv run course live` sets its own three variables
+  first, so the live run reaches the real provider through the proxy. Both files are ignored by
+  the root `.gitignore` line `.env`.
+- **Two check helpers in `course.testing`:**
+  - `expect_env_not_tracked(see=..., paths=None)` fails kindly if Git tracks a `.env` or
+    `.env.<name>` file anywhere in the learner's repo, or only under `paths` (e.g.
+    `paths=["work/<slug>"]`). `.env.example`, `.env.sample` and `.env.template` are fine. The
+    message names the file, gives the `git rm --cached` fix and says to replace a pushed key.
+    The whole-repo default also catches a `.env` from an earlier module (Docker Compose uses
+    one, and teaches to ignore it); narrow it if a check should judge only this module.
+  - `expect_no_keys_committed(see=..., paths=None)` fails if a tracked file holds something that
+    looks like a real OpenAI, Anthropic, OpenRouter, Google, Hugging Face, Groq or GitHub key.
+    It names the file and line but never prints the key. By default it scans every tracked file
+    outside the course's own folders (`modules/`, `src/`, `tests/`, `docs/`, `scripts/`); pass
+    `paths=["work/<slug>"]` to narrow it.
+
+  Both read the files Git tracks now, the index included, so a `git add`ed `.env` counts. They
+  don't search old commits.
+
+### Live runs: `uv run course live <slug>`
+
+Every LLM module has one REQUIRED task, the last required one ("Run it on a real model"), that
+runs the learner's own code against a real model: a hosted provider with their own free key
+(Gemini's free tier through its OpenAI-compatible endpoint, or OpenRouter's free models), or a
+local Ollama as the fallback. The code itself is still graded on the fake; the live task is
+graded only from the record the run leaves.
+
+**Declaring it.** The module's entry in `curriculum.toml` gets a `live` key: the command to run,
+from the repo root.
+
+```toml
+[[module]]
+slug = "llm-first-call"
+title = "Your first model call"
+track = "LLM application engineering"
+requires = ["python-http"]
+live = "uv run python work/llm-first-call/helper.py"
+```
+
+Keep the number of calls the command makes small, so free-tier rate limits are fine (module
+27's 20 calls are fine with a retry on 429).
+
+**What `uv run course live <slug>` does:**
+
+1. It reads `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` from `.env` at the repo root, and
+   refuses kindly, before running anything, when:
+   - there is no `.env`, or one of the three is missing or empty;
+   - the key is `course-test-key`;
+   - `LLM_BASE_URL` points at the fake server (`localhost`/`127.0.0.1` port 8100), or isn't an
+     `http(s)://` address.
+
+   Other localhost URLs are allowed, so Ollama (`http://localhost:11434/v1`) works.
+
+   It also refuses when the module's `live_needs` (in `curriculum.toml`) names a variable that
+   the root `.env` lacks, and says what to put there. For `LLM_EMBED_MODEL` it gives working
+   values: `gemini-embedding-001` on Gemini, `nomic-embed-text` on Ollama (after
+   `ollama pull nomic-embed-text`), or one of OpenRouter's free embedding models. Its other
+   refusals (no `.env`, the practice key, the fake's URL) and `expect_live_run`'s "no
+   live_run.json yet" also name the `live_needs` variables, with the Ollama value for those
+   `course.live.OLLAMA_NEEDS` knows.
+2. It starts a recording proxy on a free local port. The proxy forwards every request to
+   `LLM_BASE_URL`'s host, with all headers (the key included) and the same path and query. It
+   passes server-sent events through as they arrive, and works for OpenAI-compatible endpoints
+   and `/v1/messages` alike. It never writes headers, keys or query strings anywhere.
+3. It runs the `live` command with `LLM_BASE_URL` set to the proxy (the provider's path kept,
+   e.g. `http://127.0.0.1:<port>/v1beta/openai`). The other two variables come from `.env`, and
+   so does **every other `LLM_*` variable** with a value there, such as `LLM_EMBED_MODEL`. They
+   are set before the program starts, so they beat the module's own `work/<slug>/.env` (which
+   `load_dotenv` never lets override a variable already set). Embedding calls go to the same
+   provider as chat, through the same proxy: there is no separate embeddings URL. It prints the
+   program's own output, then a summary: calls, models, tokens.
+4. It writes `work/<slug>/live_run.json`, which the learner commits.
+
+If any reply carries the fake's `X-Course-Fake: 1` header (every fake reply does), the run is
+refused and no record is written. It also refuses to save a run whose program made no calls.
+The proxy counts requests as they arrive, so it tells "never called the model" apart from
+"sent requests, but stopped before any answer came back" (most often the program's own
+timeout on a cold local model), and for the second suggests running again.
+When the program exits with an error, or no call got a 200, it still saves the record but exits
+with 1 and says why (401: the key; 404: the URL or model; 429: a free-tier rate limit).
+
+**The record, `work/<slug>/live_run.json`:**
+
+```json
+{
+  "slug": "llm-first-call",
+  "when": "2026-12-11T10:00:00Z",
+  "upstream_host": "generativelanguage.googleapis.com",
+  "calls": [
+    {"path": "/v1beta/openai/chat/completions", "status": 200, "model": "gemini-2.5-flash",
+     "response_id": "abc123", "finish_reason": "stop",
+     "usage": {"prompt_tokens": 12, "completion_tokens": 40, "total_tokens": 52},
+     "reply_preview": "A NameError means...", "seconds": 0.84, "message_count": 2}
+  ]
+}
+```
+
+- `when` is UTC, in ISO format. `upstream_host` is the provider's host, with its port if
+  `LLM_BASE_URL` gives one.
+- Each call has `path` (no query string), `status`, `model` (as the response names it),
+  `response_id` (if any), `finish_reason` (`stop_reason` on `/v1/messages`), `usage` (exactly as
+  returned; for a stream, from the chunk that carried it), `reply_preview` (the first 300
+  characters of the reply text, or `name(arguments)` for each tool call; for an error, the
+  error message), `seconds`, and `message_count` (the number of messages sent, the only thing
+  kept from the request). Fields the reply didn't have are `null`.
+- An **embeddings** call (`.../embeddings`) has no choices, so `finish_reason` is `null` and so
+  is `message_count`; `model` and `usage` are as returned, and `reply_preview` says what came
+  back, e.g. `"24 vectors of 3072 numbers"`. The vectors themselves are never recorded.
+  `expect_live_run` counts these calls like any other 200, and treats `course-embed` (any
+  `course-*` name, or a script's `embedding_models`) as the fake.
+- It never holds headers, keys or request bodies. Anything key-like in a preview, and the key
+  itself, is replaced by `***`.
+
+**Checking it: `expect_live_run(slug=None, *, min_calls=1, see=None) -> dict`** in
+`course.testing`. It fails kindly unless `work/<slug>/live_run.json` is committed (it reads
+`HEAD`, not the disk), is a record that `course live` wrote, is for this slug, isn't marked fake,
+has no call answered by a fake model (`course-model`, any `course-*` name, or any model in a
+module's `fake_llm.json`), and has at least `min_calls` calls with status 200. It returns the
+record, so a module can check more:
+
+```python
+from course.testing import expect, expect_live_run
+
+def test_ran_on_a_real_model():
+    """Your helper ran on a real model"""
+    run = expect_live_run(min_calls=20, see="lesson.md#task-6-run-it-on-a-real-model")
+    expect(all(c["path"].endswith("/chat/completions") for c in run["calls"]), "...")
+```
+
+The platform tests never make a live call: `tests/test_live.py` puts a small local server in
+the provider's place.
+
+## Retrieval modules (31–35): the shared contract
+
+Modules 31 (embeddings), 32 (vector databases), 33 (RAG), 34 (evals 1) and 35 (retrieval
+tuning) build one thing, search over the course's own lessons, so they share the data, the
+model, the chunk shape and the table below. Follow it exactly: a later module's given code is
+an earlier module's reference solution, and they only fit together if every module agrees.
+
+### The corpus: `data/course-lessons.jsonl`
+
+A frozen snapshot of eight lessons (`git-commits`, `git-branches`, `git-undo`, `git-conflicts`,
+`python-functions`, `python-dicts`, `python-errors`, `python-testing`; about 179 KB), one JSON
+object per line: `{"slug", "title", "track", "text"}`, where `text` is the lesson's whole
+Markdown. `data/README.md` says how it was made.
+
+- **It never changes** when lessons do. Lessons print real search results, checks expect
+  particular chunks to rank first, and module 34's test sets name the chunks that answer each
+  question; a new snapshot would move all of them. Changing it means one pull request that also
+  updates every lesson, check and test set in modules 31 to 36.
+- Read it with `course.embeddings.load_corpus()` (checks), or `json.loads` per line (learners,
+  from `data/course-lessons.jsonl` at the repo root). `course upgrade` delivers `data/`.
+
+### Chunks
+
+A chunk is a dict:
+
+```python
+{"id": "git-undo#3", "lesson": "git-undo", "title": "Undoing things", "track": "Git essentials",
+ "text": "..."}
+```
+
+`id` is `"<slug>#<n>"`, with `n` counting from 0 within its lesson, in order. Module 31's
+reference chunker, which modules 32 to 34 receive as given code, splits a lesson's text on blank
+lines (`"\n\n"`) and packs paragraphs, joined again with `"\n\n"`, into chunks of at most 800
+characters: a paragraph that would push the current chunk past 800 starts a new chunk, and a
+single paragraph longer than 800 is a chunk on its own (never cut). Over the corpus that gives
+256 chunks. Module 35 then measures other chunkings against this baseline.
+
+### Embeddings
+
+```python
+from course.embeddings import embed, DIMENSIONS, MODEL, REVISION   # checks
+vectors = embed(texts)          # np.ndarray, shape (len(texts), 384), float32, rows of length 1
+```
+
+- **The model**: sentence-transformers with `BAAI/bge-small-en-v1.5` at revision
+  `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a` (pinned in `course.embeddings.REVISION`), on the
+  CPU. Learners load the same model themselves:
+  `SentenceTransformer("BAAI/bge-small-en-v1.5", revision=REVISION, device="cpu")` and
+  `model.encode(texts, normalize_embeddings=True)`.
+- **No query instruction prefix**: queries and chunks are embedded the same way, as plain text.
+- **Normalised**, so cosine similarity is the dot product (`a @ b`).
+- `embed()` keeps each text's vector for the life of the process, so a check that embeds the
+  corpus several times pays once. Torch uses a quarter of the CPUs (at least 1), or
+  `$COURSE_TORCH_THREADS`, so four xdist workers don't fight over the cores.
+- **Download**: about 134 MB (only the safetensors weights and the config and tokenizer files,
+  not the repo's `pytorch_model.bin` or `onnx/`), once, into the Hugging Face cache. `uv run
+  course models` fetches it, says where it went and its size, and does nothing if it's already
+  there. Lessons tell learners to run it once. A missing model with no network (or with
+  `HF_HUB_OFFLINE=1`) is a `FriendlyFailure` that says to run `uv run course models` online.
+- **Timings** on an Apple-silicon Mac (8 cores), for the whole corpus as 256 chunks of about 800
+  characters: loading the model (importing sentence-transformers and torch, then reading the
+  weights) about 8 to 16 seconds; embedding all 256 chunks 8.8 seconds with 2 threads, 12.5
+  seconds with 1 (a 2-core Codespace gets 1), 6.6 with 8; the same texts again, under 0.01
+  seconds. These weren't measured on a 2-core Linux machine (a Codespace, GitHub's runner),
+  which will be slower: a module whose checks embed the corpus should set `check_timeout`
+  above the default 120 seconds (300 is a safe start), and embed the corpus once per check
+  process (one pytest run), relying on `embed()`'s cache for the rest.
+- **The packages**: `torch` (from PyTorch's CPU-only index on Linux and Windows; PyPI's wheels
+  on macOS) and `sentence-transformers` are the **`retrieval` dependency group**, which is not a
+  default group: `pyproject.toml` lists the others in `default-groups`, so a plain `uv sync`
+  (the devcontainer's, a learner's) never installs it, and removes it if it is there. Downloads,
+  from the lock: about 305 MB on Linux x86_64 (torch's CPU wheel alone is 210 MB), 270 MB on
+  Linux aarch64, 225 MB on Windows and macOS arm64. Installed: 1.1 GB on Linux aarch64
+  (measured in Docker), 820 MB more on macOS arm64. `psycopg[binary]` and `pgvector` are small
+  and stay in the default `llm` group. NumPy comes with the `retrieval` group, so only code
+  that needs it (`embed()`, an in-memory index) may import it.
+- **Installed on demand.** `uv run course start <slug>` for a module with `needs_models`
+  says what it's installing and how big it is, then runs `uv sync --group retrieval` and shows
+  uv's output. `course check`, `course fake-llm` and `course live` on such a module notice when
+  the packages are missing (a later plain `uv sync`, or a rebuilt Codespace, removed them),
+  say so and run the same command (once per `check`, however many such modules are started),
+  so a beginner never meets a missing-package traceback mid-check. The install runs with
+  `UV_HTTP_TIMEOUT=300` unless the learner set it: uv's 30-second default is too short for
+  PyTorch on a slow line. In CI (`CI` set) they only print the command: the workflow installs
+  the group.
+  `uv run` itself never removes the group: it syncs inexactly, where `uv sync` is exact
+  ([uv: syncing](https://docs.astral.sh/uv/concepts/projects/sync/), and tried).
+- **Intel Macs** (x86_64 macOS): PyTorch no longer builds for them, so the `retrieval`
+  group's two entries carry the marker
+  `sys_platform != 'darwin' or platform_machine != 'x86_64'`, and the lock resolves everywhere
+  else. On an Intel Mac, `course start`, `check`, `fake-llm` and `live` refuse a `needs_models`
+  module kindly, pointing to a GitHub Codespace (free tier) or an Apple-silicon, Linux or
+  Windows computer; `load_model()` and `embed()` raise the same message. `course check` still
+  grades every other started module, leaves the refused ones out and exits 1. Modules 0 to 30
+  are unaffected.
+  (`course.embeddings.intel_mac()` makes the decision; tests monkeypatch it.)
+
+### The local models: embedder, reranker, second-embedder
+
+Module 35 adds two models to the embedding model. All three are sentence-transformers models,
+in the `retrieval` group, on the CPU, pinned to one Hub commit, and listed in
+`course.embeddings.MODELS` under the short names `needs_models` uses:
+
+| Name | Repo and revision | Load it | Download |
+|---|---|---|---|
+| `embedder` | `BAAI/bge-small-en-v1.5` @ `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a` | `load_model()`, `embed(texts)` | 134 MB |
+| `reranker` | `cross-encoder/ms-marco-MiniLM-L6-v2` @ `233902d25c440f23af6f7d6e94d2946bac0bee0a` (2026-08-09) | `load_reranker()` | 92 MB |
+| `second-embedder` | `sentence-transformers/all-MiniLM-L6-v2` @ `1110a243fdf4706b3f48f1d95db1a4f5529b4d41` (2026-06-01), 384 numbers | `load_second_model()`, `embed(texts, model=SECOND_MODEL)` | 92 MB |
+
+(Sizes measured in the Hugging Face cache, safetensors weights only.)
+
+- **The reranker** is `RERANKER`, a `sentence_transformers.CrossEncoder`.
+  `load_reranker().predict([(query, chunk_text), ...])` gives one raw score per pair (the
+  model's logit: higher is a better answer, often negative, not a probability: the repo's
+  config sets an identity activation); `.rank(query, texts, top_k=...)` sorts them. The owner
+  chose `cross-encoder/ms-marco-MiniLM-L-6-v2`; the Hub has renamed that repo to
+  `cross-encoder/ms-marco-MiniLM-L6-v2` (no dash after `L`) and redirects the old name, so the
+  canonical name is pinned. Learners write
+  `CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2", revision=RERANKER_REVISION, device="cpu")`.
+  Never the old id in a lesson or check: the Hugging Face cache files models under the id
+  asked for, so the old id looks in another folder, finds nothing, and fails with
+  `HF_HUB_OFFLINE=1` even though `course models` fetched the model.
+- **The second embedding model** (`SECOND_MODEL`, `SECOND_REVISION`) is for module 35's optional
+  "try a second embedding model". `embed(texts, model=SECOND_MODEL)` keeps its vectors apart
+  from bge's. Like bge, it is used without a query prefix and normalised.
+- **`needs_models` names them**: `needs_models = ["embedder", "reranker"]` (or with
+  `"second-embedder"`, if a check of the optional task runs it). `needs_models = true` still
+  means `["embedder"]`. Any of them makes `course start` install the `retrieval` group.
+- **`uv run course models`** downloads what the started modules need (the embedder if none
+  needs any), `uv run course models <slug>` what one module needs, `--all` every model. Each is
+  skipped if it's already in the cache.
+
+### The embedding cache: `embed_cached()`
+
+Embedding the 256 chunks takes 7 to 13 seconds on an Apple-silicon Mac (see the timings above)
+and longer on a 2-core Codespace, and module 35 re-chunks the corpus many ways. `course.embeddings.embed_cached(texts, model=MODEL)` returns exactly what
+`embed(texts, model)` does (float32, rows of length 1), but also keeps each vector on disk, so
+a chunk that didn't change is never embedded twice, in any process:
+
+```python
+from course.embeddings import embed_cached, SECOND_MODEL
+vectors = embed_cached([c["text"] for c in chunks])              # bge
+other = embed_cached([c["text"] for c in chunks], model=SECOND_MODEL)
+```
+
+- Vectors are keyed by the model, its revision and the SHA-256 of the text, in one SQLite file
+  per model and revision: `.cache/course-embeddings/<repo>@<revision>.sqlite` in the course
+  folder (`.gitignore` ignores `.cache/`). Set `COURSE_EMBEDDINGS_CACHE` to put it elsewhere,
+  or pass `folder=`. Deleting the folder is always safe.
+- Several processes (pytest-xdist workers) may share it: SQLite locks it.
+- Compare its vectors with `embed()`'s by ranking or `np.allclose`, never `==`: a text embedded
+  in a different batch can differ in the last digits.
+
+### CI
+
+- `curriculum.toml`: give modules 31 to 35 (and any later module whose checks call `embed()`
+  or start the fake with `embedding_models`) **`needs_models`**: `true`, or the list of models.
+  A module that needs an on-demand group without a model (module 41 trains with PyTorch) says
+  **`needs_groups = ["retrieval"]`**; see
+  [Dependency groups](#dependency-groups-retrieval-and-multimodal).
+- **Learners' CI** (`check.yml`) installs the default groups (`uv sync --frozen`), so Git-only
+  and Python-only learners' CI stays as fast as before. Then
+  `uv run --no-sync course models --needed` prints `needed`, `models` (the started modules'
+  models, comma-separated), `cache-key` and `groups` (the `--group` arguments for every
+  on-demand group the started modules need, empty when none); when `groups` isn't empty it
+  runs `uv sync --frozen <groups>` (one sync for all of them), and only when `needed` is true
+  does it restore the models from `actions/cache` and run
+  `uv run --no-sync course models`, which fetches the started modules' models that weren't
+  restored. The key names every needed model's repo and revision
+  (`hf-<repo>-<revision>_<repo>-<revision>...`, `/` written `--`), so starting module 35 adds
+  the reranker to the key and downloads once more; with the embedder alone it is still
+  `hf-BAAI--bge-small-en-v1.5-<revision>`, so existing caches hit. Grading runs with
+  `HF_HUB_OFFLINE=1`, so checks never download. Every `uv run` there has `--no-sync`, so the
+  environment graded is exactly what the install steps made.
+- **Platform tests** (`platform.yml`) install every group (`uv sync --frozen --all-groups`), and
+  use `course models --all --needed` and `course models --all`, so every model is cached and
+  fetched however few modules are started, then run pytest with `HF_HUB_OFFLINE=1`.
+
+### Hosted embeddings, for the live runs
+
+Module 31's live task embeds the same chunks with a hosted model and compares the rankings with
+the local model's. The learner adds `LLM_EMBED_MODEL` to the root `.env`; the module sets
+`live_needs = ["LLM_EMBED_MODEL"]`. Embeddings go to the same provider as chat
+(`LLM_BASE_URL + "/embeddings"`, OpenAI's shape). What each provider offers (checked
+2026-12-12):
+
+- **Gemini** ([OpenAI compatibility](https://aistudio.google.com/docs/openai),
+  [embeddings](https://aistudio.google.com/docs/embeddings),
+  [pricing](https://aistudio.google.com/docs/pricing)): `POST
+  https://generativelanguage.googleapis.com/v1beta/openai/embeddings` with
+  `"model": "gemini-embedding-001"` (text only, up to 2,048 tokens per text, 3072 numbers by
+  default, 128 to 3072 supported). Standard input is "Free of charge" on the free tier. Its
+  free-tier rate limits aren't on the docs pages: they are shown in AI Studio. Use 001, not
+  `gemini-embedding-2`: Embedding 2 returns ONE aggregated vector for all the inputs in a
+  request, where 001 returns one per string. The compatibility page doesn't mention
+  `dimensions`, so lessons shouldn't rely on it there.
+- **Ollama** ([OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility)):
+  `/v1/embeddings` takes `model`, `input` (a string or a list of strings), `encoding_format` and
+  `dimensions`. `ollama pull nomic-embed-text` (274 MB), 768 numbers. Nomic's model card
+  recommends the prefixes `search_document: ` and `search_query: `.
+- **OpenRouter** (`POST https://openrouter.ai/api/v1/embeddings`): its public list,
+  `GET https://openrouter.ai/api/v1/embeddings/models`, had 43 embedding models, two at price 0:
+  `nvidia/nemotron-3.5-embed-1b:free` and `nvidia/nemotron-3.5-embed-8b:free`. The same models
+  without `:free` are paid (from $0.015 per million tokens). Free routes come and go, have low
+  rate limits, and some providers may keep what you send, so lessons name Gemini first and
+  OpenRouter's `:free` embedding models as "if any are listed today".
+
+### The pgvector table (module 32)
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE chunks (
+    id        text PRIMARY KEY,         -- "<slug>#<n>"
+    lesson    text NOT NULL,
+    title     text NOT NULL,
+    track     text NOT NULL,
+    text      text NOT NULL,
+    embedding vector(384) NOT NULL
+);
+CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);
+```
+
+- The image is **`pgvector/pgvector:pg17`** (on Docker Hub, for amd64 and arm64), run with
+  Docker Compose: a service named **`db`**. The learner's code reads **`DATABASE_URL`** from the
+  module's `work/llm-vector-db/.env`. Python talks to it with `psycopg` (v3) and
+  `pgvector.psycopg.register_vector`; rank with `ORDER BY embedding <=> %s` (cosine distance;
+  similarity is `1 - distance`).
+- Checks start it with **`course.testing.compose_project(folder, publish={"db": 5432},
+  env={"POSTGRES_PASSWORD": <a password the check makes up>})`**. It runs the learner's
+  `compose.yaml` under a unique project name, puts `db`'s 5432 on a free port on 127.0.0.1
+  (`project.port("db", 5432)`) and unpublishes every other port, so it never clashes with the
+  learner's own copy; it waits for the services (and their health checks), fails kindly with
+  their logs if one doesn't start, and always runs `down -v` afterwards. Give module 32 a
+  `check_timeout` of a few minutes: the first run pulls the image (about 2 minutes on a
+  laptop). `tests/test_platform_docker.py` runs this exact table and a nearest-neighbour query.
+- Never a `services:` block in a workflow: the module's checks start what they need.
+
+### Given code and Docker
+
+- **Each module after 31 gets the earlier modules' reference functions as given code** in its
+  `starter/` (e.g. `chunk_lesson`, `embed_chunks`, `search`), the way module 25 gave
+  `call_model`. Copy them from the reference solutions; don't make learners rebuild them.
+- **Only module 32's checks start Docker.** Modules 33 and 34 retrieve from an in-memory index
+  (a numpy matrix of the chunk vectors, given code), so their checks never need Docker, and a
+  learner who skipped the optional Docker modules can still do them.
+
+### Rounding and ranking
+
+CPUs differ in the last digits of a float (thread count, instruction set), so:
+
+- Checks compare **rankings** (which chunk comes first, whether the expected chunk is in the
+  top k) and use **margins** (`score_a > score_b + 0.02`), never exact floats.
+- Lessons print scores **rounded to 2 decimal places**, and checks never compare a learner's
+  printed score with more digits than that.
+
+## Agent modules (37–39): the shared contract
+
+Module 37 builds a research agent over the course lessons by hand, module 38 exposes its search
+as an MCP server and calls it as a client, and module 39 rebuilds the agent in LangGraph and
+compares the two. They share the tools, the eval set and how a run is scored, so follow this
+exactly: each module's given code is the one before's reference solution.
+
+### The tools
+
+Two tools, the same in every agent module, sent to the model in OpenAI's `tools` shape (module
+29). Their search is module 33's in-memory index (`index.py` given code: `build_index()`,
+`search(index, query, k)`, bge, 800-character chunks), built once per process.
+
+```json
+[{"type": "function", "function": {
+   "name": "search_lessons",
+   "description": "Search the course lessons. Returns the k chunks closest in meaning to the query, best first.",
+   "parameters": {"type": "object",
+                  "properties": {"query": {"type": "string", "description": "What to look for"},
+                                 "k": {"type": "integer", "description": "How many chunks (default 3)"}},
+                  "required": ["query"]}}},
+ {"type": "function", "function": {
+   "name": "read_lesson",
+   "description": "The whole text of one lesson, by its slug (e.g. git-undo).",
+   "parameters": {"type": "object",
+                  "properties": {"lesson": {"type": "string", "description": "The lesson's slug"}},
+                  "required": ["lesson"]}}}]
+```
+
+- `search_lessons(query: str, k: int = 3) -> list[dict]`: each result is
+  `{"id": "git-undo#8", "lesson": "git-undo", "title": "Undo anything: reflog and cherry-pick",
+  "score": 0.7959, "text": "..."}`, best first: index.py's `(score, chunk)` pairs, with the
+  score rounded to 4 places and `track` left out. The tool result sent back to the model is
+  `json.dumps` of that list.
+- `read_lesson(lesson: str) -> str`: the lesson's whole Markdown from
+  `data/course-lessons.jsonl`. An unknown slug returns an error string, not an exception:
+  `"No lesson called 'gti-undo'. Lessons: git-commits, git-branches, git-undo, git-conflicts,
+  python-functions, python-dicts, python-errors, python-testing."`, sent back as the tool result
+  (module 29: failures go back to the model as results).
+- Agents record each step (`{"tool", "arguments", "result"}`) so a check can see which tools ran
+  and which lessons the searches returned.
+
+### The eval set: `data/agent-tasks.jsonl`
+
+Twelve tasks (format and how they were checked: `data/README.md`). For each task:
+
+- **Outcome check**: every `must_say` phrase is in the final answer, ignoring case.
+- **Right-tool check**: every tool in `tools` was called at least once, and every slug in
+  `lessons` is the `lesson` of at least one chunk a `search_lessons` call returned.
+- **Runs per task: 3: run each task 3 times in a row**, one run finished before the next starts,
+  and never in parallel (the fake tells runs apart by counting them, see
+  [variants by run](#the-script-modulesslugfake_llmjson)). The agent's requests carry nothing
+  that marks the run: **never send `seed`**, which Gemini's OpenAI-compatible endpoint rejects
+  with a 400. Report the success rate (outcome and right-tool both pass) over all 36 runs, the
+  mean number of model calls (steps) per run, and, for module 37's optional pass^k, the share of
+  tasks where all 3 runs pass.
+- Module 37's `fake_llm.json` scripts each task's 3 runs with 3 variants per rule: most runs
+  succeed, and a few fail in a planned way (a wrong search, giving up early, a loop that hits
+  the step budget), so the reported rate is a known number below 100% and a check can compare it
+  exactly. A plan call must differ from the tool loop's first call in system prompt or tools
+  (it does anyway, so the script can answer it with a plan), or the two count as two runs.
+
+### MCP (module 38)
+
+- **SDK**: the official [`mcp`](https://pypi.org/project/mcp/) package, **2.3.0** (released
+  2026-10-02; `mcp>=2.3.0` in the `llm` group). Docs: <https://py.sdk.modelcontextprotocol.io/v2/>,
+  checked 2026-12-18. **Version 2 renamed `FastMCP`**: the server class is
+  `from mcp.server.mcpserver import MCPServer` (importing `mcp.server.fastmcp` raises an error
+  that points at the [migration guide](https://py.sdk.modelcontextprotocol.io/v2/migration/#fastmcp-renamed-to-mcpserver)),
+  and result fields are snake_case in Python (`tool.input_schema`, `result.is_error`,
+  `result.structured_content`, `resource_templates`, `uri_template`, `mime_type`); the JSON on
+  the wire is unchanged. Tutorials written for 1.x won't run: lessons say so.
+- **Server**: `mcp = MCPServer("course-search")`, then `@mcp.tool()` on `search_lessons` and
+  `read_lesson` (type hints and the docstring become the tool's schema; a returned list arrives
+  as `structured_content == {"result": [...]}`, and as one JSON text block per item in
+  `content`), `@mcp.resource("lesson://{slug}")`
+  for a lesson, `@mcp.prompt()` for a prompt, and `mcp.run()` (stdio is the default transport).
+- **Client**: `from mcp import ClientSession, StdioServerParameters, stdio_client`, then
+  `async with stdio_client(params) as (read, write), ClientSession(read, write) as session:`,
+  `await session.initialize()`, `list_tools()`, `call_tool(name, arguments)`,
+  `list_resource_templates()`, `read_resource(uri)`, `list_prompts()`, `get_prompt(name, args)`.
+  Protocol version negotiated: `2025-11-25`. (Tried end to end with 2.3.0: tool, resource
+  template and prompt over stdio.)
+- **Transport: stdio only.** No ports, so checks run in parallel safely.
+- **How checks start a learner's server**: as the client does, with
+  `StdioServerParameters(command=sys.executable, args=[str(work_dir() / "server.py")], cwd=..., env=...)`
+  (never `uv run`, which may sync). **The server process gets only `HOME`, `LOGNAME`, `PATH`,
+  `SHELL`, `TERM` and `USER` from the parent** (`mcp.client.stdio.get_default_environment()`),
+  so pass everything else it needs in `env`: `HF_HOME`, `HF_HUB_OFFLINE`, `COURSE_TORCH_THREADS`,
+  and `PYTHONPATH` (when set). `sys.executable` is the course's virtual environment's Python,
+  so the server imports the same packages without `VIRTUAL_ENV`. A learner's own client needs the same `env` for
+  the server to find the model offline. Give checks a timeout: the server loads bge (8 to 16
+  seconds) before it answers.
+
+### LangGraph (module 39)
+
+- **Version**: [`langgraph`](https://pypi.org/project/langgraph/) **1.3.4** (released
+  2026-12-16; `langgraph>=1.3.4` in the `llm` group), with `langgraph-checkpoint` 4.4.1 and
+  `langchain-core` 1.9.5. Docs: <https://docs.langchain.com/oss/python/langgraph/interrupts>,
+  checked 2026-12-18. It pulls in neither `openai` nor `langchain-openai` (`uv tree` and
+  `uv.lock` checked). It does pull in `langsmith`, whose tracing is off unless one of
+  `LANGSMITH_TRACING`, `LANGSMITH_TRACING_V2`, `LANGCHAIN_TRACING` or `LANGCHAIN_TRACING_V2` is
+  `true` (`langsmith.utils.tracing_is_enabled` in 0.18.0): lessons never set them.
+- **Nodes call the learner's own `httpx` client** (the `call_model` they have had since module
+  26, pointed at `LLM_BASE_URL`), not a LangChain chat model: the graph adds control flow and
+  state, and the requests stay the ones the learner can read. So no `langchain-openai`.
+- **API used**: `from langgraph.graph import StateGraph, START, END`, a `TypedDict` state,
+  `add_node`, `add_edge`, `add_conditional_edges`, `compile(checkpointer=...)`.
+- **Human in the loop**: `from langgraph.types import interrupt, Command` and
+  `from langgraph.checkpoint.memory import InMemorySaver`. A node calls `interrupt(payload)`;
+  `graph.invoke(state, config)` (with `config = {"configurable": {"thread_id": "..."}}`) returns
+  with `result["__interrupt__"]`; `graph.invoke(Command(resume=value), config)` with the same
+  thread id carries on, and `interrupt()` returns `value`. The node runs again from its start
+  on resume, so nothing before `interrupt()` may have side effects. (Tried with 1.3.4.)
+- Checks drive the graph with the fake model, 3 runs of each task in a row, exactly like module
+  37's agent, and module 39's optional task runs both agents on `data/agent-tasks.jsonl`. When
+  comparing the two agents on one fake server, run one agent's 36 runs, then `clear()` (or use
+  a fresh server) before the other's, so both see runs 1 to 3 of each task.
+
+### Shared names
+
+| Name | Where |
+|---|---|
+| `search_lessons`, `read_lesson` | the tools above |
+| `data/agent-tasks.jsonl` | the eval set, read with `json.loads` per line |
+| 3 runs in a row, no `seed` | the runs per task (`requests[i]["run"]` is 1, 2, 3) |
+| `needs_models` | `true` for 37–39 (they search with bge); 35 adds `"reranker"` |
+| `course.embeddings`: `RERANKER`, `load_reranker()`, `SECOND_MODEL`, `load_second_model()`, `embed_cached()` | module 35 (see [The local models](#the-local-models-embedder-reranker-second-embedder)) |
+
+## Training and open-model modules (40–44): the shared contract
+
+Module 40 runs open models locally (Ollama, in Docker), 41 trains a tiny model in PyTorch, 42
+builds fine-tuning data, 43 fine-tunes (a classifier and LoRA on the CPU, then QLoRA on a free
+GPU notebook), and 44 adds images and speech. They share the pieces below. The numbers come
+from the CPU-training spike (branch `spike/cpu-training`, `spikes/cpu-training/README.md`,
+2026-12-19), whose results are in [CURRICULUM.md](CURRICULUM.md)'s open questions.
+
+### Dependency groups: `retrieval` and `multimodal`
+
+Two dependency groups are installed only on demand (not in `default-groups`), each marked
+`sys_platform != 'darwin' or platform_machine != 'x86_64'` because neither PyTorch nor
+onnxruntime builds for Intel Macs any more:
+
+| Group | Packages (locked, 2026-12-19) | Download | Modules |
+|---|---|---|---|
+| `retrieval` | torch 2.15.0, sentence-transformers, transformers 5.27.1, **peft 0.22.0** (with accelerate 1.16.0 and psutil, 1.4 MB more) | about 300 MB, 1 GB on disk | 31–39, 41, 43 |
+| `multimodal` | faster-whisper 1.2.1 (ctranslate2 4.9.4, av 18.1.1, onnxruntime 1.32.0), sherpa-onnx 2.0.4 | 112 MB on Linux x86-64, 81 MB on Linux arm64, 59 MB on Apple-silicon Macs | 44 |
+
+- **A module's groups** are its `needs_groups` list in `curriculum.toml` plus the group of each
+  model in its `needs_models` (`course.embeddings.MODELS[name].group`). Module 41 trains with
+  PyTorch but downloads no model: `needs_groups = ["retrieval"]`. Module 44:
+  `needs_models = ["whisper-tiny", "kitten-tts"]` brings `multimodal`.
+- **`course start`, `check`, `fake-llm` and `live`** install what's missing (`ensure_groups` in
+  `cli.py`) in **one** `uv sync --group ... --group ...` naming every group any started module
+  needs, because `uv sync` removes each group it isn't asked for: `uv sync --group multimodal`
+  alone would take PyTorch away from a learner on module 43. A retrieval-only install keeps its
+  old messages word for word. Learners who installed `retrieval` before peft joined it (anyone
+  on modules 31–39 today) get one more `uv sync` at their next `start`, `check`, `fake-llm` or
+  `live`, with a message saying peft is new (about 2 MB), not that something removed their
+  packages; offline, that sync fails and the command stops, as for any missing group. Intel
+  Macs are refused for either group, with the Codespace message.
+- **CI**: `course models --needed` prints `groups=--group retrieval --group multimodal` (empty
+  when none), and `check.yml` runs `uv sync --frozen ${{ steps.models.outputs.groups }}`
+  when it isn't empty; see [CI](#ci). `platform.yml` installs `--all-groups`.
+- TRL, bitsandbytes and `datasets` are in no group: only the GPU notebook installs them (below).
+- faster-whisper 1.2.1 calls `av.open(..., metadata_errors=...)`, which PyAV 19 removed, so the
+  group pins `av<19`. Lift it when faster-whisper releases a fix.
+
+### The models and loaders
+
+All pinned in `course.embeddings.MODELS` (new models go at the end: CI's cache key lists them
+in order), fetched by `uv run course models`, loaded from the cache with `HF_HUB_OFFLINE=1`:
+
+| `needs_models` name | Repo @ revision | Group | Load it | Size |
+|---|---|---|---|---|
+| `smollm2` | `HuggingFaceTB/SmolLM2-135M` @ `93efa2f097d58c2a74874c7e644dbc9b0cee75a2` (the spike's) | retrieval | `load_smollm2()` → `(tokenizer, model)` | 272 MB |
+| `second-embedder` (reused) | `sentence-transformers/all-MiniLM-L6-v2` @ `1110a243fdf4706b3f48f1d95db1a4f5529b4d41` | retrieval | `load_classifier(labels)` → `(tokenizer, model)` | 92 MB |
+| `whisper-tiny` | `Systran/faster-whisper-tiny` @ `d90ca5fe260221311c53c58e660288d3deb8d356` (MIT) | multimodal | `load_whisper()` | 78 MB |
+| `kitten-tts` | `csukuangfj/kitten-nano-en-v0_2-fp16` @ `7d14a97d38072576ddca7a673ab5bb49c43bb169` (Apache-2.0) + `lexicon-en-us.txt` | multimodal | `load_tts()` | 30 MB |
+
+- **SmolLM2 in float32, always.** transformers 5 loads SmolLM2 in bfloat16 (the dtype its
+  weights were saved in), and on the spike's CPUs bfloat16 trained **3.7 to 35 times slower**.
+  `load_smollm2()` passes `dtype=torch.float32`; lessons and starters write
+  `AutoModelForCausalLM.from_pretrained(SMOLLM2, revision=SMOLLM2_REVISION, dtype=torch.float32)`.
+  SmolLM2 has no pad token: the loader sets `pad_token = eos_token` (and the generation
+  config's `pad_token_id`), as the spike did. It returns a fresh model each call, since peft's
+  `get_peft_model` changes the model it wraps.
+- **The classifier** (module 43's first fine-tune) is MiniLM with a new head:
+  `AutoModelForSequenceClassification.from_pretrained(SECOND_MODEL, revision=SECOND_REVISION,
+  dtype=torch.float32, num_labels=len(labels), id2label=dict(enumerate(labels)),
+  label2id={l: i for i, l in enumerate(labels)})`, which is what `load_classifier(labels)` does.
+  Naming the labels makes predictions read as lesson slugs. transformers still prints a load
+  report saying `classifier.weight` and `classifier.bias` are "MISSING" (newly initialised):
+  that's expected; say so in the lesson. Labels: `finetune_labels()` (the eight slugs, sorted).
+- **Whisper** is faster-whisper (CTranslate2, no PyTorch), `device="cpu"`,
+  `compute_type="int8"`: `segments, info = load_whisper().transcribe(path, language="en")`.
+  Learners write `WhisperModel(WHISPER, revision=WHISPER_REVISION, device="cpu",
+  compute_type="int8")` (repo id and revision: tested offline). Never `WhisperModel("tiny")` in
+  a lesson or check: it asks for the repo's newest commit, which `course models` didn't cache,
+  and fails with `HF_HUB_OFFLINE=1` (the same trap as the reranker's old id). On Apple silicon
+  CTranslate2 logs a tip about its MPS backend; ignore it.
+- **The voice** is sherpa-onnx's Kitten TTS nano (fp16, 24 kHz). sherpa-onnx 2 dropped
+  espeak-ng, so the Kitten model needs a word list: `lexicon-en-us.txt`, from sherpa-onnx's
+  `tts-models` GitHub release, pinned by SHA-256 (`TTS_LEXICON`) and kept in
+  `$HF_HOME/course-files/<sha256>/` so CI's cache keeps it. Words not in it (e.g. "reflog")
+  are skipped: write spoken test sentences from ordinary words. A sentence takes about half a
+  second; `load_tts().generate(text, sid=0, speed=1.0)`, then
+  `sherpa_onnx.write_wave(path, audio.samples, audio.sample_rate)`. Learners call `load_tts()`
+  rather than build sherpa-onnx's config themselves (the optional task is about using speech,
+  not configuring one engine); if a lesson shows the config, take the paths from
+  `cached_path("kitten-tts")` and `extra_path(TTS_LEXICON)`. (piper-tts was ruled out:
+  GPL-3.0. The lexicon's spellings come from CMUdict plus a list that is probably espeak-ng's,
+  which is GPL-3.0: the file is downloaded, never committed.)
+- Tests: a round trip (the voice says a sentence, Whisper writes it back) runs in about 3
+  seconds; SmolLM2's offline load plus the classifier's in about 9.
+
+### The dataset: `data/finetune-questions.jsonl`
+
+435 questions labelled with the lesson that answers them, `{"id", "question", "lesson",
+"answer", "split"}`, 348 `train` and 87 `held_out`, frozen like the corpus; how it was made and
+the counts per lesson are in [data/README.md](../data/README.md). Read it with
+`load_finetune_questions(split=None)`. The split is the spike's (stratified, seed 0, 20 % held
+out), so its numbers stay comparable. Rules for modules 41–43:
+
+- Train on `train`, score on `held_out`, never the reverse; module 43's GPU check verifies the
+  ids scored.
+- The labels are somewhat noisy (the Git lessons overlap): checks use margins over a baseline,
+  never "100 %".
+- **The training format** modules 42 and 43 share, character for character, in training and
+  evaluation alike:
+
+  ```python
+  PROMPT = "Question: {question}\nReply with JSON naming the lesson that answers it.\nJSON:"
+  completion = " " + json.dumps({"lesson": lesson})   # module 43 adds tokenizer.eos_token
+  ```
+
+  The loss counts the completion only. The spike also tried `{"lesson", "answer"}`: the
+  135M model learned the format but made the answers up, and the lesson label was learned no
+  better, so the course trains on the lesson alone (module 42's lesson uses that result).
+
+### The fake: image and audio parts (module 44)
+
+A chat message's `content` may be a list of parts, as Gemini's OpenAI-compatible endpoint takes
+them (<https://ai.google.dev/gemini-api/docs/openai>):
+
+```json
+{"role": "user", "content": [
+  {"type": "text", "text": "What does this diagram show?"},
+  {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo..."}},
+  {"type": "input_audio", "input_audio": {"data": "UklGRiQ...", "format": "wav"}}
+]}
+```
+
+- `/v1/chat/completions` checks every part (`check_content_parts`) and answers a malformed one
+  with a 400 in OpenAI's error shape, naming the part in `param`
+  (`messages[0].content[1].image_url.url`). It refuses: a part without `type`, or a type the
+  role can't carry (user: `text`, `image_url`, `input_audio`; system and developer: `text`;
+  assistant: `text`, `refusal`); an image that is a web address (Gemini documents only base64
+  data URLs), not a base64 data URL, of a type Gemini doesn't read (it reads PNG, JPEG, WEBP,
+  HEIC, HEIF: <https://ai.google.dev/gemini-api/docs/image-understanding#supported-formats>),
+  not valid base64, or whose bytes aren't the type the URL says (PNG, JPEG and WEBP have a
+  signature to check); audio whose `format` isn't `wav`, `mp3`, `aiff`, `aac`, `ogg` or `flac`
+  (<https://ai.google.dev/gemini-api/docs/audio>; a MIME type such as `audio/wav` is the
+  common mistake), whose `data` has a `data:` prefix, isn't base64, is empty, or isn't that
+  format. `/v1/messages` is unchanged.
+- Rules match text parts with `last_user` and friends as before, and on `has_image` /
+  `has_audio` (any message).
+- Each request's record has `images` (`[{"mime": "image/png", "bytes": 3141}]`) and `audio`
+  (`[{"format": "wav", "bytes": 52044}]`), empty lists otherwise, so a check can assert the
+  learner sent the file without decoding anything.
+
+### The fake: Ollama's own API (module 40)
+
+Module 40 talks to Ollama's OpenAI-compatible `/v1` and to its own API. The fake serves two of
+its endpoints from a top-level `ollama_models` list in the module's `fake_llm.json`:
+
+```json
+"ollama_models": [
+  {"name": "smollm2:360m-instruct-q4_K_M", "size": 270603315, "parameter_size": "361.82M",
+   "quantization_level": "Q4_K_M", "parameter_count": 361821120, "context_length": 8192,
+   "digest": "4ca41655e80ee494d564982eb1480e01af4ca817575c149b54f4c2aa0d225cc8"},
+  {"name": "smollm2:360m-instruct-q8_0", "size": 386417713, "parameter_size": "361.82M",
+   "quantization_level": "Q8_0",
+   "digest": "dfd48b1fa28f91f94d51037458e22eb461591d2f2f92bb44b115c86ac11b560f"},
+  {"name": "smollm2:360m-instruct-fp16", "size": 725566512, "parameter_size": "361.82M",
+   "quantization_level": "F16",
+   "digest": "297281b699fc51376006233ca400cd664c4f7b80ed88a47ef084f1e4b089803b"}
+]
+```
+
+These are the real tags (sizes and digests from `registry.ollama.ai`'s manifests; the library
+page, <https://ollama.com/library/smollm2>, shows 271 MB, 386 MB and 726 MB; all three are
+GGUF, family `llama`, Apache-2.0, chat template ChatML, system prompt "You are a helpful AI
+assistant named SmolLM, trained by Hugging Face"). Required: `name`, `size`, `parameter_size`,
+`quantization_level`; optional: `digest`, `format` (`gguf`), `family` (`llama`), `families`,
+`parameter_count`, `context_length`, `modified_at`, `template`, `parameters`, `license`,
+`capabilities` (`["completion"]`).
+
+- `GET /api/tags` → `{"models": [{"name", "model", "modified_at", "size", "digest",
+  "details": {"parent_model", "format", "family", "families", "parameter_size",
+  "quantization_level"}}]}` (<https://docs.ollama.com/api/tags>).
+- `POST /api/show` with `{"model": "smollm2:360m-instruct-q4_K_M"}` → `{"license",
+  "licenses", "parameters", "template", "details", "model_info", "capabilities",
+  "modified_at"}`; `model_info` has `general.architecture`, `general.parameter_count`,
+  `general.file_type` (GGUF's number: 15 for Q4_K_M, 7 for Q8_0, 1 for F16),
+  `general.quantization_version` and `<family>.context_length`
+  (<https://docs.ollama.com/api-reference/show-model-details>).
+- No key, like a local Ollama. Errors are Ollama's `{"error": "<message>"}`
+  (<https://docs.ollama.com/api/errors>): an unknown model is 404 `model '<name>' not found`, no
+  `model` is 400 `model is required`, another `/api/` path is 404. A name without a tag means
+  `:latest`. Without `ollama_models` the fake serves no `/api/` at all.
+- `server.ollama_requests` lists these requests (their `api` is `"ollama"`); they aren't in
+  `model_requests`.
+- **Never put a real model name in `models`**: `fake_model_names()` treats every name there
+  as fake, and a live run answered by a real Ollama's `smollm2:360m` would then fail
+  `expect_live_run`. `ollama_models` is left out of that list.
+
+### Ollama in Docker (module 40)
+
+The devcontainer already has Docker-in-Docker; Ollama is **not** added to it. Module 40's
+project runs it as a Compose service:
+
+```yaml
+services:
+  ollama:
+    image: ollama/ollama:0.40.24
+    ports: ["127.0.0.1:11434:11434"]
+    volumes: ["ollama-models:/root/.ollama"]
+volumes:
+  ollama-models:
+```
+
+`docker compose -f work/llm-open-models/compose.yaml up -d` (from the course folder, so the
+learner never `cd`s away), then `... exec ollama ollama pull smollm2:360m-instruct-q4_K_M`
+(271 MB), `...-q8_0` (386 MB) and `...-fp16` (726 MB). Name the tags in full: plain
+`smollm2:360m` is the same file as `-fp16` (726 MB), and `smollm2` alone is the 1.7B model
+(1.8 GB). The OpenAI-compatible
+base URL is `http://localhost:11434/v1`, the native API `http://localhost:11434/api`.
+`ollama/ollama:0.40.24` (pushed 2026-12-18) is about **3.5 GB compressed on amd64** (3,478,698,053
+bytes) and 2.6 GB on arm64 (2,599,731,635 bytes), per Docker Hub; it was not pulled here, so the
+size on disk is unmeasured (larger again). Lessons should warn about the download, and checks
+never pull it: they use the fake's `/api/tags` and `/api/show`, and the real run is the live
+task. A named volume keeps models out of the learner's folder; anyone who bind-mounts instead
+gets `.ollama/` ignored by the course `.gitignore`. The port is published on `127.0.0.1` only, as in
+module 32: Ollama has no authentication. The check accepts `"11434:11434"` too, and a fully
+qualified image name (`docker.io/ollama/ollama:0.40.24`).
+
+### Grading the GPU run: `expect_gpu_run()` (module 43)
+
+QLoRA on a 1–3B model is required in module 43, on a free GPU notebook (Colab, or Kaggle if
+Colab has none), graded from what the learner commits: `work/llm-finetune/qlora.ipynb`, saved
+**with its outputs**, and `work/llm-finetune/gpu_run.json`, which the notebook's last cell
+writes. Module 43 writes the notebook; the record's schema is fixed here:
+
+```json
+{
+  "gpu": "Tesla T4",
+  "model": "HuggingFaceTB/SmolLM2-1.7B",
+  "revision": "effd688a12921b4cc83e3312b6feb579f70f9c71",
+  "parameters": 1711376384,
+  "versions": {"torch": "2.14.1+cu130", "transformers": "5.27.1", "peft": "0.22.0",
+               "trl": "1.20.0", "bitsandbytes": "0.51.0", "accelerate": "1.16.0"},
+  "steps": 110,
+  "train_seconds": 133.4,
+  "peak_gpu_gb": 2.02,
+  "loss_log": [2.2031, 1.9012, 1.4951, "..."],
+  "held_out_ids": ["q001", "q005", "..."],
+  "base": {"valid_json": 0.963, "lesson_accuracy": 0.11},
+  "tuned": {"valid_json": 0.991, "lesson_accuracy": 0.624}
+}
+```
+
+`gpu` is `torch.cuda.get_device_name()`; `parameters` the base model's count; `loss_log` the
+trainer's logged training losses in order; `held_out_ids` the ids scored; `base` and `tuned`
+are fractions (0 to 1) of the held-out questions answered with valid JSON and with the right
+lesson, base scored with the same prompt (few-shot if the lesson chooses). Extra keys are
+allowed (the spike also kept `base_zero_shot`, `load_seconds`, `eval_seconds_per_model`).
+
+```python
+from course.testing import expect_gpu_run
+
+def test_task6_qlora_on_a_free_gpu():
+    """QLoRA on a free GPU beats the base model"""
+    expect_gpu_run(models=["HuggingFaceTB/SmolLM2-1.7B", "Qwen/Qwen3-1.7B"], margin=0.2,
+                   see={"files": "lesson.md#task-6-qlora-on-a-free-gpu", "loss": "lesson.md#reading-the-loss"})
+```
+
+It fails kindly, one message each (`see` is one anchor for all, or a dict per check: `files`,
+`run`, `record`, `gpu`, `model`, `loss`, `held_out`, `scores`, `numbers`), when: either file
+isn't committed (or is only on disk); the notebook isn't one, or no code cell has outputs
+(never run, or saved without outputs); the record lacks a key or has the wrong type; `gpu`
+doesn't start with Tesla, NVIDIA, GeForce, Quadro or TITAN, or says CPU, MPS, Apple, Metal or
+TPU; the model isn't in `models` (when given) or has fewer than `min_params` (1e9) or more than
+`max_params` (3e9) parameters; the loss log has fewer than `min_losses` (10) entries, or the
+mean of its last `max(3, n // 4)` entries isn't `min_drop` (10 %) below the mean of its first
+as many; `held_out_ids` isn't exactly the dataset's held-out ids (each once); `tuned`'s
+`lesson_accuracy` is below `base`'s plus `margin` (0.1); or the notebook's outputs never print
+the GPU's name, `steps`, `train_seconds`, the last loss, or either accuracy (as a fraction or a
+percentage, within rounding), so a record typed by hand fails. It returns the record.
+
+### The GPU notebook's pins
+
+The notebook's first cell installs exactly what the spike ran on Colab's free T4:
+
+```python
+%pip install -q transformers==5.27.1 peft==0.22.0 trl==1.20.0 bitsandbytes==0.51.0 accelerate==1.16.0 datasets==5.2.0
+```
+
+`datasets==5.2.0` because transformers 5.27.1 needs huggingface-hub 2.4 or later, and only
+datasets 5.1 or later accepts that; those need pyarrow 24 or later. Don't pin `pyarrow<24`: the
+install becomes impossible (tested on Colab, 2026-12-20). pip then prints an ERROR line about
+Colab's preinstalled cudf wanting pyarrow<24; it's harmless, and the lesson's error table says so. The spike's
+run (SmolLM2-1.7B @ `effd688a12921b4cc83e3312b6feb579f70f9c71`, 4-bit NF4, LoRA r=16 on every
+linear layer, batch 8 of up to 256 tokens, 110 steps): load 61 s, training **133.4 s (2.2 minutes)**, scoring 48.4 s per
+model on 109 held-out questions, peak GPU memory 2.02 GB; base zero-shot 0 % right lesson
+(17 % valid JSON), base 3-shot **11 %**, tuned **62 %** (99 % valid JSON).
+Module 43's own notebook, run end to end on a free Colab T4 on 2026-12-20 (348 train, 87 held
+out, 88 steps): load 53.2 s, training 99.0 s, peak GPU memory 1.66 GB, scoring 15.5 s per
+model; base zero-shot 0 % right lesson (11.5 % valid JSON), base 3-shot **5.7 %**, tuned
+**60.9 %** (100 % valid JSON).
+
+### Test budgets
+
+- Training in module tests and checks must fit CI's `--timeout=300`, with four xdist workers
+  sharing the cores. Learners' scripts take the step count as an option (`--steps`); tests
+  run a handful of steps.
+- Checks read the committed loss log and config rather than retraining, and re-score a
+  committed adapter on a small held-out slice.
+- Compare losses by windowed means and scores by margins over a baseline, never exact floats
+  and never first-vs-last (one noisy step decides those).
+- Memory: the free 2-core Codespace had only 4.3 GB available; keep a training step to about
+  1,000 tokens (e.g. batch 4 of 256).
+- For scale, from the spike on a Mac with 2 threads: SmolLM2-135M LoRA needs about 300 steps to
+  beat a 3-shot base (48 % vs 25 % on 64 held-out questions); the MiniLM classifier reached
+  57 % in 3 epochs (12 s) and 74 % in 8 (about 30 s). That's lesson material, not test material.
+
+### Model files and `.gitignore`
+
+Weights never go in a learner's repo (the Hub, Git LFS or an artifact store take them; the repo
+keeps the script, its config and its results). The course's own `.gitignore`, delivered to
+learners by `course upgrade` like every course-owned file, ignores `*.safetensors`, `*.gguf`,
+`*.bin`, `*.pt`, `*.pth`, `checkpoints/`, `checkpoint-*/` (Hugging Face's Trainer) and
+`.ollama/`, **except** `work/llm-finetune/adapter/adapter_model.safetensors`, the small LoRA
+adapter module 43 commits (its `adapter_config.json` isn't ignored anyway; a merged model is).
+That root file is the safety net from the day a learner upgrades. Modules 40, 41 and 43 still
+teach the rule: each task has the learner write their own `work/<slug>/.gitignore`, and the
+check asks Git rather than reading the file: `git check-ignore -v <path>` names the file and
+line whose rule matched, so a check can require that `work/<slug>/.gitignore` (the deeper
+file, which wins) ignores `work/<slug>/checkpoints/x.pt` and doesn't ignore the adapter.
+
+### Docs checked (2026-12-19)
+
+PyPI JSON for peft, faster-whisper, sherpa-onnx and av (`https://pypi.org/pypi/<name>/json`);
+<https://docs.astral.sh/uv/guides/integration/pytorch/>;
+<https://ai.google.dev/gemini-api/docs/openai>,
+<https://ai.google.dev/gemini-api/docs/image-understanding>,
+<https://ai.google.dev/gemini-api/docs/audio>; <https://docs.ollama.com/api/tags>,
+<https://docs.ollama.com/api-reference/show-model-details>, <https://docs.ollama.com/api/errors>;
+<https://ollama.com/library/smollm2/tags> and `registry.ollama.ai/v2/library/smollm2/manifests/<tag>`;
+`hub.docker.com/v2/repositories/ollama/ollama/tags`; `huggingface.co/api/models/<repo>` for
+each pinned revision; the sherpa-onnx `tts-models` release
+(<https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models>).
+
 ## Releasing
 
 Releases are automated with [release-please](https://github.com/googleapis/release-please).
@@ -104,7 +1470,8 @@ Nobody pushes to `main` or creates tags by hand.
    - `feat: add the branches-and-PRs module` (new module or feature → minor bump)
    - `fix: clarify the git-undo bundle step` (fix → patch bump)
    - `docs:`, `test:`, `ci:`, `chore:` (no release on their own)
-2. CI runs the course check and the platform tests (`uv run pytest`) on the PR.
+2. CI runs the course check and the platform tests (`uv run pytest`, in four
+   shards: see [Platform tests in CI](#platform-tests-in-ci)) on the PR.
 3. **Squash-merge** it, so the PR title becomes the one commit on `main`.
 4. release-please opens (or updates) a **release PR** that bumps the version in
    `pyproject.toml` and `course.toml` and updates `CHANGELOG.md`.

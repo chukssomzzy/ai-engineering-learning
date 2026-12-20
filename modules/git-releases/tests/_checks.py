@@ -45,6 +45,14 @@ PREFIX = "reportcard-v"
 FIRST_VERSION = (0, 1, 0)  # what python-packages' Task 5 wrote
 WORKFLOWS = ".github/workflows"
 COURSE_WORKFLOWS = ("check.yml", "platform.yml", "release-please.yml")
+# Other packages in the same repository, with workflows and tags of their own (the
+# python-capstone's studytrack): never graded as reportcard's, never blamed as a misnamed tag.
+OTHER_PACKAGES = ("studytrack-",)
+
+
+def theirs(name: str) -> bool:
+    """A workflow file or a tag that belongs to another package of the course."""
+    return name.lower().startswith(OTHER_PACKAGES)
 CI_FILE = f"{WORKFLOWS}/reportcard-tests.yml"
 RELEASE_FILE = f"{WORKFLOWS}/reportcard-release.yml"
 GIT_TIMEOUT = 20
@@ -82,6 +90,33 @@ TASK4 = "lesson.md#task-4-publish-releases-from-tags"
 PUSH_HINT = (
     "(This check also runs on GitHub, which only has what you pushed. Made it already? Push it.)"
 )
+
+
+# Which section to re-read for a workflow problem. The first phrase found in the message wins, so
+# the order matters: "never creates the release" also mentions the token, and "builds the
+# package" appears in it too. Anything else gets the caller's default.
+WORKFLOW_SEE_RULES = (
+    ("never creates the release", GH_RELEASE),
+    ("release step comes before", GH_RELEASE),
+    ("has no checkout step", USES_RUN),
+    ("doesn't set up uv", USES_RUN),
+    ("with no version", USES_RUN),
+    ("both `uses:` and `run:`", USES_RUN),
+    ("steps run from top to bottom", JOBS),
+    ("working-directory", WHERE),
+    ("runs in ", WHERE),
+    ("permission", PERMISSIONS),
+    ("token", PERMISSIONS),
+    ("builds the package. Add one", BUILD),
+)
+
+
+def see_for(problem: str, default: str) -> str:
+    """The lesson section that explains a workflow problem, picked by what it says."""
+    for phrase, section in WORKFLOW_SEE_RULES:
+        if phrase in problem:
+            return section
+    return default
 
 
 # --------------------------------------------------------------------------- running things
@@ -324,7 +359,8 @@ def learner_workflows() -> list[Workflow]:
     found = []
     if folder.is_dir():
         for p in sorted(folder.iterdir()):
-            if p.is_file() and p.suffix.lower() in (".yml", ".yaml") and p.name not in COURSE_WORKFLOWS:
+            if p.is_file() and p.suffix.lower() in (".yml", ".yaml") and p.name not in COURSE_WORKFLOWS \
+                    and not theirs(p.name):
                 found.append(parse_workflow(f"{WORKFLOWS}/{p.name}",
                                             p.read_text(encoding="utf-8", errors="replace")))
     return found
@@ -334,7 +370,7 @@ def workflows_at(commit: str) -> list[Workflow]:
     out = git("ls-tree", "--name-only", f"{commit}:{WORKFLOWS}") or ""
     found = []
     for name in out.split():
-        if name.lower().endswith((".yml", ".yaml")) and name not in COURSE_WORKFLOWS:
+        if name.lower().endswith((".yml", ".yaml")) and name not in COURSE_WORKFLOWS and not theirs(name):
             text = show(commit, f"{WORKFLOWS}/{name}")
             if text is not None:
                 found.append(parse_workflow(f"{WORKFLOWS}/{name}", text))
@@ -615,7 +651,7 @@ def structure_problem(wf: Workflow) -> str | None:
             return f"In {rel}, job `{name}` has no `steps:`. Add them, as in the lesson."
         if not isinstance(steps, list):
             return (f"In {rel}, `steps:` in job `{name}` isn't a list. Each step starts with "
-                    "\"- \" (a dash and a space), like `- uses: actions/checkout@v4`.")
+                    "\"- \" (a dash and a space), like `- uses: actions/checkout@v7`.")
         for i, step in enumerate(steps, 1):
             where = f"In {rel}, step {i} of job `{name}`"
             if not isinstance(step, dict):
@@ -638,7 +674,7 @@ def structure_problem(wf: Workflow) -> str | None:
                 uses = str(step["uses"])
                 if "@" not in uses and not uses.startswith(("./", "docker://")):
                     return (f"{where} says `uses: {uses}` with no version. GitHub needs one, "
-                            f"after an @: `uses: {uses}@v4` for checkout, `@v6` for setup-uv.")
+                            f"after an @: `uses: {uses}@v7` for checkout and for setup-uv.")
                 if "working-directory" in step:
                     return (f"{where} is a `uses:` step with `working-directory:`. That key is "
                             "only for `run:` steps: an action runs from the top of the "
@@ -712,11 +748,11 @@ def setup_problem(wf: Workflow, steps: list[Step], target: Step, what: str) -> s
     setup = first_index(steps, "astral-sh/setup-uv")
     if checkout is None:
         return (f"In {wf.rel}, job `{target.job}` has no checkout step. Each job starts on an "
-                "empty machine: without `- uses: actions/checkout@v4` as its first step, your "
+                "empty machine: without `- uses: actions/checkout@v7` as its first step, your "
                 f"files aren't there, and {what} finds nothing.")
     if setup is None:
         return (f"In {wf.rel}, job `{target.job}` doesn't set up uv. GitHub's machine doesn't "
-                "have uv: add `- uses: astral-sh/setup-uv@v6` right after the checkout step.")
+                "have uv: add `- uses: astral-sh/setup-uv@v7` right after the checkout step.")
     if checkout > target.index or setup > target.index:
         late = "actions/checkout" if checkout > target.index else "astral-sh/setup-uv"
         return (f"In {wf.rel}, job `{target.job}`, steps run from top to bottom, and the "
@@ -1366,7 +1402,7 @@ def suggested_version() -> str:
 
 def other_tag_message() -> str | None:
     """No well-named reportcard tag: explain the nearest miss."""
-    tags = all_tags()
+    tags = [t for t in all_tags() if not theirs(t.name)]
     v = suggested_version()
     plain = [t for t in tags if PLAIN_TAG_RE.match(t.name) and show(t.commit, PYPROJECT) is not None]
     if plain:

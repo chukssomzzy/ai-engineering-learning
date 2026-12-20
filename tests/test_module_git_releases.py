@@ -19,8 +19,10 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from helpers import ROOT, commit_all, course, git, start
 from solutions import git_releases as gr
+from solutions import python_packages as pk
 from solutions.git_releases import CI_FILE, CI_WORKFLOW, PKG, RELEASE_FILE, RELEASE_WORKFLOW
 
 SLUG = "git-releases"
@@ -97,6 +99,71 @@ def test_module_tests_never_skip():
     """A skipped check counts as passed, so the checks never skip."""
     for f in (MODULE / "tests").glob("*.py"):
         assert "pytest.skip" not in f.read_text() and "skipif" not in f.read_text(), f.name
+
+
+def lesson_section(heading: str) -> str:
+    """The text of one `##`/`###` section of the lesson, from its heading to the next one."""
+    text = (MODULE / "lesson.md").read_text()
+    start = text.index(f"\n{heading}\n") + 1
+    nxt = re.search(r"^#{2,3} ", text[start + len(heading):], re.MULTILINE)
+    return text[start:start + len(heading) + nxt.start()] if nxt else text[start:]
+
+
+def test_the_lesson_shows_a_terminal_route_to_both_workflow_files():
+    lesson = (MODULE / "lesson.md").read_text()
+    assert lesson.count("mkdir -p .github/workflows") == 2
+    for rel in (CI_FILE, RELEASE_FILE):
+        assert f"code {rel}" in lesson, rel
+
+
+def test_the_uv_build_example_shows_the_names_a_learner_gets_at_that_point():
+    """Read before Task 2, pyproject.toml still says what python-packages wrote."""
+    version = re.search(r'^version = "([^"]+)"', pk.PYPROJECT, re.MULTILINE).group(1)
+    section = lesson_section("### Building the package: uv build")
+    assert f"reportcard-{version}-py3-none-any.whl" in section and f"reportcard-{version}.tar.gz" in section
+    later = gr.CHANGELOG_020.split("## [")[2].split("]")[0]  # the version Task 2 sets
+    assert f"reportcard-{later}" in section and "After Task 2" in section, "say what changes"
+    assert f"reportcard-{later}-py3-none-any" not in section.split("The version in the names")[0]
+
+
+def test_the_lesson_says_a_tag_push_also_runs_the_tests_workflow():
+    lesson = (MODULE / "lesson.md").read_text()
+    assert "runs for **every** tag you push" in lesson
+    assert "*reportcard tests* on the **Actions** tab" in lesson_section("### Task 3: Tag the release")
+    assert "*reportcard tests*" in lesson_section("### Task 4: Publish releases from tags")
+
+
+def test_pinned_actions_are_not_on_the_deprecated_node_runtime():
+    """checkout and setup-uv v4/v6 run on Node 20, which GitHub has deprecated: v7 runs on 24."""
+    for f in [MODULE / "lesson.md", MODULE / "hints.md", *(MODULE / "tests").glob("*.py")]:
+        text = f.read_text()
+        assert "actions/checkout@v4" not in text and "setup-uv@v6" not in text, f.name
+    lesson = (MODULE / "lesson.md").read_text()
+    assert "actions/checkout@v7" in lesson and "astral-sh/setup-uv@v7" in lesson
+    assert "only use actions from people you trust" in lesson
+
+
+def test_quiz_q3_says_what_form_the_answer_takes():
+    quiz = yaml.safe_load((MODULE / "quiz.yaml").read_text())["questions"]
+    q3 = next(q for q in quiz if q["id"] == "q3")
+    assert "whole command" in q3["prompt"] and "starting with git" in q3["prompt"]
+
+
+def test_hints_headings_quote_messages_the_checks_can_print():
+    """A learner finds their hint by matching the message: each heading needs a phrase that a
+    check can really print (string pieces of the check code, f-string pieces included)."""
+    printed = []
+    for f in (MODULE / "tests").glob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                printed.append(node.value)
+    lost = []
+    for heading in re.findall(r"^### (.+)$", (MODULE / "hints.md").read_text(), re.MULTILINE):
+        phrases = re.findall(r'"([^"]+)"', heading)
+        assert phrases, heading
+        if not any(p in piece for p in phrases for piece in printed):
+            lost.append(heading)
+    assert not lost, lost
 
 
 def test_reference_workflows_are_in_the_lesson():
@@ -242,15 +309,15 @@ BROKEN = {
     "wrong folder": (CI_WORKFLOW.replace("working-directory: work/python-packages", "working-directory: python-packages"),
                      "runs in python-packages, but your package is in work/python-packages"),
     "no uv": (CI_WORKFLOW.replace("run: uv run pytest", "run: pytest"), "runs pytest without uv"),
-    "no checkout": (CI_WORKFLOW.replace("      - uses: actions/checkout@v4\n", ""), "has no checkout step"),
-    "no setup-uv": (CI_WORKFLOW.replace("      - uses: astral-sh/setup-uv@v6\n", ""), "doesn't set up uv"),
-    "late checkout": (CI_WORKFLOW.replace("      - uses: actions/checkout@v4\n", "") + "      - uses: actions/checkout@v4\n",
+    "no checkout": (CI_WORKFLOW.replace("      - uses: actions/checkout@v7\n", ""), "has no checkout step"),
+    "no setup-uv": (CI_WORKFLOW.replace("      - uses: astral-sh/setup-uv@v7\n", ""), "doesn't set up uv"),
+    "late checkout": (CI_WORKFLOW.replace("      - uses: actions/checkout@v7\n", "") + "      - uses: actions/checkout@v7\n",
                       "steps run from top to bottom"),
-    "no version": (CI_WORKFLOW.replace("actions/checkout@v4", "actions/checkout"), "with no version"),
-    "wd on uses": (CI_WORKFLOW.replace("      - uses: astral-sh/setup-uv@v6\n", "      - uses: astral-sh/setup-uv@v6\n        working-directory: work/python-packages\n"),
+    "no version": (CI_WORKFLOW.replace("actions/checkout@v7", "actions/checkout"), "with no version"),
+    "wd on uses": (CI_WORKFLOW.replace("      - uses: astral-sh/setup-uv@v7\n", "      - uses: astral-sh/setup-uv@v7\n        working-directory: work/python-packages\n"),
                    "is a `uses:` step with `working-directory:`"),
     "step typo": (CI_WORKFLOW.replace("    steps:", "    step:"), "`step:` should be `steps:`"),
-    "uses and run": (CI_WORKFLOW.replace("      - uses: astral-sh/setup-uv@v6\n", "      - uses: astral-sh/setup-uv@v6\n        run: uv sync\n"),
+    "uses and run": (CI_WORKFLOW.replace("      - uses: astral-sh/setup-uv@v7\n", "      - uses: astral-sh/setup-uv@v7\n        run: uv sync\n"),
                      "has both `uses:` and `run:`"),
     "no pytest step": (CI_WORKFLOW.replace("run: uv run pytest", "run: uv sync"), "No step in .github/workflows/reportcard-tests.yml runs your tests"),
     "no runs-on": (CI_WORKFLOW.replace("    runs-on: ubuntu-latest\n", ""), "has no `runs-on:`"),
@@ -268,6 +335,48 @@ def test_workflow_mistakes_are_explained(me):
         assert "Unexpected error" not in out(r), out(r)
         seen.append(name)
     assert len(seen) == len(BROKEN)
+
+
+def first_see(stdout: str) -> str:
+    """The lesson section the first failing check links to."""
+    m = re.search(r"📖 see: modules/git-releases/(lesson\.md#[\w-]+)", stdout)
+    assert m, stdout
+    return m.group(1)
+
+
+# Each problem links to the section that explains it (not to whatever word the message holds).
+CI_SEE = {
+    "no checkout": "uses-and-run",
+    "no setup-uv": "uses-and-run",
+    "no version": "uses-and-run",
+    "uses and run": "uses-and-run",
+    "no uv": "uses-and-run",
+    "no pytest step": "uses-and-run",
+    "late checkout": "jobs-and-steps",
+    "step typo": "jobs-and-steps",
+    "top folder": "where-the-commands-run-working-directory",
+    "wd on uses": "where-the-commands-run-working-directory",
+    "tab": "yaml-in-five-minutes",
+    "paths under on": "triggers-on",
+    "one star": "only-when-the-package-changes-paths",
+}
+
+
+def test_workflow_problems_link_to_the_right_section(me):
+    add_dev_group(me)
+    for name, anchor in CI_SEE.items():
+        write(me, CI_FILE, BROKEN[name][0])
+        assert first_see(check(me).stdout) == f"lesson.md#{anchor}", name
+
+
+def test_failing_package_tests_link_to_task_1_not_to_the_no_tests_section(me):
+    add_dev_group(me)
+    write(me, CI_FILE, CI_WORKFLOW)
+    tests = me / PKG / "tests" / "test_reportcard.py"
+    tests.write_text(tests.read_text() + "\n\ndef test_wrong():\n    assert 1 == 2\n")
+    stdout = check(me).stdout
+    assert "Some of the package's tests fail" in stdout
+    assert first_see(stdout) == "lesson.md#task-1-run-the-tests-on-every-push"
 
 
 WORKING = {
@@ -507,6 +616,38 @@ def test_release_workflow_mistakes_are_explained(me, tmp_path):
         assert message in shown, f"{name}:\n{shown}"
 
 
+RELEASE_SEE = {
+    "no build": "building-the-package-uv-build",
+    "build at the top": "where-the-commands-run-working-directory",
+    "no release": "a-github-release",
+    "no files": "a-github-release",
+    "no permissions": "permissions-and-the-token",
+    "no token": "permissions-and-the-token",
+    "token without the braces": "permissions-and-the-token",
+    "plain tags": "triggers-on",
+    "no checkout": "uses-and-run",
+    "no setup-uv": "uses-and-run",
+}
+
+
+def test_release_workflow_problems_link_to_the_right_section(me):
+    gr.solve(me)
+    cases = dict(RELEASE_BROKEN)
+    cases["no checkout"] = (RELEASE_WORKFLOW.replace("      - uses: actions/checkout@v7\n", ""), "has no checkout step")
+    cases["no setup-uv"] = (RELEASE_WORKFLOW.replace("      - uses: astral-sh/setup-uv@v7\n", ""), "doesn't set up uv")
+    for name, anchor in RELEASE_SEE.items():
+        write(me, RELEASE_FILE, cases[name][0])
+        shown = check(me).stdout
+        assert cases[name][1] in shown, f"{name}:\n{shown}"
+        assert first_see(shown) == f"lesson.md#{anchor}", f"{name}:\n{shown}"
+
+
+def test_a_misnamed_tag_links_to_tags_in_a_monorepo(me):
+    ready_to_tag(me)
+    gr.tag(me, "0.2.0", name="v0.2.0")
+    assert first_see(check(me).stdout) == "lesson.md#tags-in-a-monorepo"
+
+
 @pytest.mark.parametrize("value", [
     "${{ github.token }}", "${{github.token}}", "${{  github.token  }}",
     "${{ secrets.GITHUB_TOKEN }}", "${{secrets.GITHUB_TOKEN}}",
@@ -585,3 +726,52 @@ def test_learner_who_skipped_the_optional_tests_uses_the_lesson_snippet(learner,
     assert tasks(learner, tmp_path) == {1: True, 2: True, 3: True, 4: False}
     r = course(learner, "check", "python-packages")
     assert r.returncode == 0, r.stdout  # the snippet even earns python-packages' optional Task 6
+
+
+# --------------------------------------------------------------------------- next to the capstone
+# The python-capstone's studytrack has its own workflows (studytrack-*.yml) and its own tags
+# (studytrack-v*) in the same repository. They belong to another package: never graded as
+# reportcard's, and never blamed as a misnamed reportcard tag.
+
+
+def studytrack_workflows(repo: Path, release: bool = True) -> None:
+    from solutions import python_capstone as cap
+    write(repo, cap.CI_FILE, cap.CI_WORKFLOW)
+    if release:
+        write(repo, cap.RELEASE_FILE, cap.RELEASE_WORKFLOW)
+
+
+def test_studytrack_workflows_are_not_reportcards(me):
+    studytrack_workflows(me)
+    shown = check(me).stdout
+    assert "There's no workflow file of yours in .github/workflows yet" in shown, shown
+    assert "studytrack" not in shown, shown
+
+
+def test_studytrack_release_workflow_is_not_reportcards(me, tmp_path):
+    gr.solve(me)
+    studytrack_workflows(me)
+    commit_all(me, "studytrack workflows")
+    git(me, "push", "-q", "origin", "main")
+    r = check(me)
+    assert r.returncode == 0, out(r)
+    assert "There's no release workflow in .github/workflows yet" in r.stdout, r.stdout
+    assert tasks(me, tmp_path) == {1: True, 2: True, 3: True, 4: False}
+
+
+def test_studytrack_tag_is_not_a_misnamed_reportcard_tag(me):
+    ready_to_tag(me)
+    git(me, "tag", "-a", "studytrack-v1.0.0", "-m", "studytrack 1.0.0")
+    shown = check(me).stdout
+    assert "There's no reportcard-v<version> tag yet" in shown, shown
+    assert "studytrack-v1.0.0" not in shown, shown
+
+
+def test_finished_capstone_keeps_git_releases_green(me, tmp_path):
+    from solutions import python_capstone as cap
+    gr.solve_all(me)
+    start(me, "python-capstone")
+    cap.solve(me)
+    assert tasks(me, tmp_path) == {1: True, 2: True, 3: True, 4: True}
+    ci = ci_clone(me, tmp_path)
+    assert tasks(ci, tmp_path, GITHUB_ACTIONS="true") == {1: True, 2: True, 3: True, 4: True}
