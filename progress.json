@@ -120,7 +120,7 @@
         "total": 7
       },
       "tests": {
-        "passed": 4,
+        "passed": 5,
         "total": 5
       },
       "tasks": [
@@ -146,11 +146,11 @@
           "number": 4,
           "title": "Tidy up",
           "optional": true,
-          "passed": false
+          "passed": true
         }
       ],
       "optional": {
-        "done": 0,
+        "done": 1,
         "total": 1
       }
     },
