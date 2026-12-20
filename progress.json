@@ -1,5 +1,5 @@
 {
-  "course_version": "v0.7.0",
+  "course_version": "v0.17.0",
   "modules": [
     {
       "slug": "workspace",
@@ -45,52 +45,21 @@
       "slug": "git-commits",
       "title": "Commits and history",
       "optional_module": false,
-      "status": "passed",
-      "passed": true,
+      "status": "quiz to finish",
+      "passed": false,
       "quiz": {
-        "passed": true,
+        "passed": false,
         "correct": 6,
-        "total": 6
+        "total": 7
       },
       "tests": {
-        "passed": 8,
-        "total": 8
+        "passed": 0,
+        "total": 0
       },
-      "tasks": [
-        {
-          "number": 1,
-          "title": "Ignore temporary files",
-          "optional": false,
-          "passed": true
-        },
-        {
-          "number": 2,
-          "title": "Commit your first journal entry",
-          "optional": false,
-          "passed": true
-        },
-        {
-          "number": 3,
-          "title": "Three entries, one commit each",
-          "optional": false,
-          "passed": true
-        },
-        {
-          "number": 4,
-          "title": "Choose what goes in a commit",
-          "optional": false,
-          "passed": true
-        },
-        {
-          "number": 5,
-          "title": "Find the commit that added an entry",
-          "optional": true,
-          "passed": true
-        }
-      ],
+      "tasks": [],
       "optional": {
-        "done": 1,
-        "total": 1
+        "done": 0,
+        "total": 0
       }
     },
     {
@@ -516,6 +485,363 @@
     {
       "slug": "docker-compose",
       "title": "Multi-service apps with Docker Compose",
+      "optional_module": true,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "python-capstone",
+      "title": "Capstone: study tracker",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-basics",
+      "title": "How LLMs work, for builders",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-first-call",
+      "title": "Your first model call",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-prompting",
+      "title": "Prompt engineering",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-structured-output",
+      "title": "Structured output",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-tool-calling",
+      "title": "Tool calling",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-context",
+      "title": "Context engineering and memory",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-embeddings",
+      "title": "Embeddings and search",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-vector-db",
+      "title": "Vector databases",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-rag",
+      "title": "Retrieval-augmented generation (RAG)",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-evals",
+      "title": "Evals 1: test sets and metrics",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-retrieval-tuning",
+      "title": "Retrieval tuning",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-judges",
+      "title": "Evals 2: judges and regression gates",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-agents",
+      "title": "Agents from scratch",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-mcp",
+      "title": "MCP: servers and clients",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-agent-frameworks",
+      "title": "Agent frameworks and multi-agent",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-open-models",
+      "title": "Open models: Hugging Face and Ollama",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-training-basics",
+      "title": "Training basics",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-finetune-data",
+      "title": "Fine-tuning vs RAG, and the data",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-finetune",
+      "title": "Fine-tune an open model",
+      "optional_module": false,
+      "status": "not started",
+      "passed": false,
+      "quiz": null,
+      "tests": {
+        "passed": 0,
+        "total": 0
+      },
+      "tasks": [],
+      "optional": {
+        "done": 0,
+        "total": 0
+      }
+    },
+    {
+      "slug": "llm-multimodal",
+      "title": "Multimodal AI",
       "optional_module": true,
       "status": "not started",
       "passed": false,
