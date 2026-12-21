@@ -48,3 +48,13 @@ q5: c
 #     command, with the option)
 #     (type the exact answer)
 q6: git log --oneline
+
+# Added in a course update: answer these too.
+
+# q7. GitHub refuses your push and says `Push cannot contain secrets`. What should
+#     you do?
+#     a) Click the link that lets you push it anyway
+#     b) Delete the file, make a new commit, and push again
+#     c) Take the key out of your unpushed commits, then push (and replace the key if it was ever public)
+#     d) Run `git revert` on the commit, then push
+q7: c
