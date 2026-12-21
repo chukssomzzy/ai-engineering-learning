@@ -54,4 +54,4 @@
 
 ⭐ = an optional task or optional module completed. Optional modules don't count toward the total.
 
-_Graded against course version `v0.17.0`._
+_Graded against course version `v0.17.1`._

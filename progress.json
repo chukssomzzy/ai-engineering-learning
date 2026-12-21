@@ -1,5 +1,5 @@
 {
-  "course_version": "v0.17.0",
+  "course_version": "v0.17.1",
   "modules": [
     {
       "slug": "workspace",
